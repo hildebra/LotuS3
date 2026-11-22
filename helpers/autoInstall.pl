@@ -951,8 +951,9 @@ sub prepareSILVA($ $ $ $ $){
 			}
 
 			
-			my $ID = $spl[0];
-			$ID = substr($ID,1);
+			#full "accession.start.end" ID: an accession can hold several rRNA copies, accession alone is not unique
+			$line =~ m/^>(\S+)/;
+			my $ID = $1;
 			$line =~ m/[^\s]+\s(.*)$/;
 			my $tax = $1; chomp $tax;
 			if ($tax =~ m/^\s*Eukaryota/){$eukMode = 1;}#$skip = 1; next;}

@@ -19,7 +19,7 @@ Full documentation is available in this repository under [`docs/`](docs/). The h
 - [Check your installation](#check-your-installation)
 - [Inputs](#inputs)
 - [Outputs](#outputs)
-- [Configured example run](#configured-example-run)
+- [Running LotuS3](#running-lotus3)
 - [Documentation](#documentation)
 - [Updating LotuS3](#updating-lotus3)
 - [Citation](#citation)
@@ -72,7 +72,7 @@ If you installed LotuS3 directly from GitHub and are running it from the reposit
 ./lotus3 --self-test
 ```
 
-The self-test checks the LotuS3 executable, helper tools, selected databases and example workflows. Some optional database indices may be generated during the first full pipeline run; missing optional indices should be treated as warnings rather than fatal installation errors.
+The self-test checks the LotuS3 executable, helper tools and the bundled `Example/` data, and runs two light workflows on that data: VSEARCH clustering with the RDP classifier, once with default settings and once with the miSeq2 read-filtering profile and 16S primer removal. It needs no DADA2, no R packages and no reference-database alignment, and it writes its results and a report (`self_test_report.txt`) to a new `LotuS3_selftest_<timestamp>` directory in the current working directory (use `-o <dir>` to choose another root directory).
 
 If the self-test completes successfully, your installation is ready for normal use. See [`docs/troubleshooting.md`](docs/troubleshooting.md) if the self-test fails.
 
@@ -101,27 +101,9 @@ LotuS3 produces the main files required for downstream amplicon analysis, includ
 
 The exact output files depend on the selected clustering method, reference database, taxonomy aligner and post-processing options. Each run records relevant settings and citations in the LotuS3 output directory. See [`docs/outputs.md`](docs/outputs.md) for more detail.
 
-## Configured example run
+## Running LotuS3
 
-The self-test is the recommended first check after installation. Once the self-test succeeds, you can run LotuS3 on the bundled example data using an explicitly configured 16S/DADA2/SILVA workflow:
-
-```bash
-./lotus3 -i Example/ \
-  -m Example/miSeqMap.sm.txt \
-  -o myTestRun \
-  -s configs/sdm_miSeq2.txt \
-  -p miSeq \
-  -amplicon_type SSU \
-  -forwardPrimer GTGYCAGCMGCCGCGGTAA \
-  -reversePrimer GGACTACNVGGGTWTCTAAT \
-  -CL dada2 \
-  -refDB SLV \
-  -taxAligner lambda
-```
-
-This example explicitly sets read filtering, defines the data as 16S Illumina MiSeq data, removes the supplied PCR primers, uses DADA2 for ASV inference, and annotates ASVs against the SILVA reference database using the lambda aligner.
-
-Building the lambda-formatted SILVA reference database can take a long time the first time this workflow is run. Make sure that the SILVA database was selected during installation if you want to run this example.
+The self-test above is the recommended first run: it processes the bundled `Example/` data end to end. A run on your own data needs an input directory and a mapping file; most other settings have defaults that work for common amplicon workflows.
 
 LotuS3 has many additional command-line options, but the defaults are chosen to work well for common amplicon workflows. To list available options, run:
 

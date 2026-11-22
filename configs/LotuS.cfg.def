@@ -78,13 +78,13 @@ TAX_REFDB_GG2 DB//GG2.2022.10.fasta
 TAX_RANK_GG2 DB//GG2.2022.10.tax
 
 #SILVA SSU fasta ref database - requires blastn
-TAX_REFDB_SSU_SLV DB//SLV_138_SSU.fasta
+TAX_REFDB_SSU_SLV DB//SLV_144_SSU.fasta
 #SILVA SSU taxnoomic assignments for ref fasta database - requires blastn
-TAX_RANK_SSU_SLV DB//SLV_138_SSU.tax
+TAX_RANK_SSU_SLV DB//SLV_144_SSU.tax
 #SILVA LSU fasta ref database - requires blastn
-TAX_REFDB_LSU_SLV DB//SLV_138_LSU.fasta
+TAX_REFDB_LSU_SLV DB//SLV_138.1_LSU.fasta
 #SILVA LSU taxonomic assignments for ref fasta database - requires blastn
-TAX_RANK_LSU_SLV DB//SLV_138_LSU.tax
+TAX_RANK_LSU_SLV DB//SLV_138.1_LSU.tax
 #UNITE ITS fasta ref database - requires blastn
 TAX_REFDB_ITS_UNITE DB//UNITE/sh_refs_qiime_ver8_99_s_all_02.02.2019.fasta
 #UNITE ITS fasta ref tax - requires blastn

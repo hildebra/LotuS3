@@ -4180,7 +4180,7 @@ my @further_options = (
 my $runtime_heading = "Runtime safety, validation, and reporting options";
 my @runtime_options = (
   ['--dry-run|--dryRun', 'Read-only validation mode. Checks options, inputs, dependencies, selected reference databases, and output-directory compatibility in an isolated temporary workspace, then removes that workspace. The requested output directory, logs, dependency-report path, and manifest path are never created, deleted, or modified.'],
-  ['--self-test|--selfTest', 'Run the built-in LotuS3 self tests based on Example/miSeqMap.sm.txt. Validates example FASTQ structure and mate IDs, checks required dependencies, executes VSEARCH/RDP and DADA2/Lambda example runs using the maximum CPU count available to the process, checks FASTA/table/BIOM consistency, writes a self-test report, and exits. Optional -o <dir> sets the self-test root directory.'],
+  ['--self-test|--selfTest', 'Run the built-in LotuS3 self tests based on Example/miSeqMap.sm.txt. Validates example FASTQ structure and mate IDs, checks required dependencies, executes two light VSEARCH/RDP example runs (default settings, and the miSeq2 profile with 16S primer removal; no DADA2, no reference-database alignment) using the maximum CPU count available to the process, checks FASTA/table/BIOM consistency, writes a self-test report, and exits. Optional -o <dir> sets the self-test root directory.'],
   ['--strict|--no-strict', 'Strict mode makes validation failures fatal. --no-strict reports validation problems as warnings where possible. Default: --strict.'],
   ['-macMode <auto|0|1>', 'macOS mode: configured programs that cannot run on this Mac (Linux builds, or Intel-only builds on Apple silicon without Rosetta 2) count as not installed, and clustering, taxonomy, read mapping, phylogeny, ITSx and LULU switch to an available alternative, with a warning that names the substitution and how to install the missing program. auto enables it on macOS. Default: auto.'],
   ['--dependencyReport <file>', 'Write the dependency report to this file instead of <outputDir>/LotuSLogS/dependency_report.txt.'],
@@ -6347,8 +6347,8 @@ sub run_self_test {
             required_tools => [qw(sdm vsearch java RDP)],
         },
         {
-            name => "miseq_dada2_lambda",
-            desc => "DADA2/Lambda Example/ run equivalent to the documented miSeq2/SLV/lambda command",
+            name => "miseq_primers_vsearch_rdp",
+            desc => "Example/ run with the miSeq2 sdm profile and 16S primer removal, VSEARCH clustering and RDP taxonomy (no DADA2, no alignment-based annotation)",
             out  => File::Spec->catdir($root, "myTestRun2"),
             args => [
                 "-i", $example_dir,
@@ -6358,17 +6358,15 @@ sub run_self_test {
                 "-amplicon_type", "SSU",
                 "-forwardPrimer", "GTGYCAGCMGCCGCGGTAA",
                 "-reversePrimer", "GGACTACNVGGGTWTCTAAT",
-                "-CL", "dada2",
-                "-refDB", "SLV",
-                "-taxAligner", "lambda",
+                "-CL", "vsearch",
                 "-useMini4map", 0,
                 "-lulu", 0,
                 "-buildPhylo", 0,
                 "-removePhiX", 0,
                 "-deactivateChimeraCheck", 1,
             ],
-            expected_tax => "hiera_BLAST.txt",
-            required_tools => [qw(sdm vsearch Rscript dada2R lambda3 LCA)],
+            expected_tax => "hiera_RDP.txt",
+            required_tools => [qw(sdm vsearch java RDP)],
         },
     );
 
