@@ -1,0 +1,170 @@
+# The LotuS3 simulation benchmark's configuration: every path the scripts in benchmarks/ need.
+# Copy to benchmarks/bench.conf (git-ignored; or point LOTUS_BENCH_CONF or --conf at another file) and fill it in.
+# An empty value is not set: its default applies, or the script that needs it says which key to give.
+# Relative paths are taken from this file's folder. No comments after a value on its line.
+
+[paths]
+# Downloads: GTDB's files, Eukore's archives (download.py writes here; the download node and compute nodes both see it).
+db_dir =
+# The simulated datasets: reads, mapping files and truth (simulate.py).
+data_dir =
+# lotus3's outputs, one folder per dataset and run (run_lotus.py). Empty: <data_dir>/lotus3_results
+results_dir =
+# Scores and tables (evaluate.py). Empty: <data_dir>/evaluation
+eval_dir =
+# Temporary files (ART's input, lotus3's -tmp). A SLURM job's local disk wins where [slurm] local_scratch = yes.
+# Empty: $TMPDIR, else <data_dir>/tmp
+scratch_dir =
+
+[databases]
+# The GTDB release the prokaryotes come from (its metadata and every genome's 16S, ssu_all).
+gtdb_release = 232
+# A folder already holding bac120_metadata_r<R>.tsv.gz, ar53_metadata_r<R>.tsv.gz and ssu_all_r<R>.fna.gz (directly
+# or in genomic_files_all/), e.g. a GTDB mirror on the cluster. Empty: download.py fetches them into <db_dir>/gtdb/r<R>
+gtdb =
+# The Eukore package (unpacked: manifest.json, species.tsv, rrna/records.tsv, rrna/records.fna.gz), the source of the
+# soil scenario's protists and fungi, as ribotal's database build uses it: best the OUT/Eukore_<version> folder Eukore's
+# build wrote. Needed where a scenario has eukaryotes.
+eukore =
+# Eukore release archives (tar.gz or zip; space-separated URLs) download.py fetches and unpacks into <db_dir>/eukore/
+# when [databases] eukore is empty. Empty: none.
+eukore_urls =
+
+[lotus3]
+# The lotus3 to benchmark. Empty: ../lotus3 (this checkout). It runs with its own tools and databases (its lOTUs.cfg,
+# from its installer: perl helpers/autoInstall.pl).
+binary =
+# Its configuration (-c). Empty: lOTUs.cfg beside the binary.
+config =
+# Options every run gets, beside -i, -m, -o, -t, -tmp, -c and the run's own. Empty: -buildPhylo 0
+options = -buildPhylo 0
+
+[runs]
+# Each line a run: name = lotus3 options; every run on every dataset (the clean twins too).
+# Empty section: vsearch, uparse, swarm, unoise and dada2 at lotus3's defaults.
+vsearch = -CL vsearch
+uparse = -CL uparse
+swarm = -CL swarm
+unoise = -CL unoise
+dada2 = -CL dada2
+# The datasets the [ablations] runs get (comma-separated glob patterns). Empty: *_r1 (each scenario's first noisy
+# replicate)
+ablation_datasets = *_r1
+
+[ablations]
+# Runs on [runs] ablation_datasets alone: what one setting changes, on the default clusterer.
+vsearch_nolulu = -CL vsearch -lulu 0
+vsearch_nochimera = -CL vsearch -deactivateChimeraCheck 1
+vsearch_derep2 = -CL vsearch -derepMin 2:1
+vsearch_premerge = -CL vsearch -mergePreClusterReads 1
+
+[design]
+# full: the benchmark; tiny: a few small samples of each scenario (a test of the scripts, minutes). Empty: full
+preset =
+# Scenarios (comma-separated: gut, soil), replicates of each, and the replicates that also get a clean twin (the same
+# community and read counts as perfect reads, no PCR errors or chimeras). Empty: gut,soil; 3; 1
+scenarios =
+replicates =
+clean_replicates =
+# The seed every random draw derives from. Empty: 20261127
+seed =
+# Reads: length, ART's error profile (art_illumina -ss) and more ART options (e.g. -qs 2 -qs2 2). Empty: 250, MSv1,
+# none. Not MSv3: its first cycles are mostly Q2, so that sdm rejects 99% of the reads (design.py).
+read_length =
+art_profile =
+art_options =
+# PCR: cycles, polymerase errors per base and duplication, the share of them that are 1-base indels, SSU copies
+# entering one sample's PCR, the share of reads that are chimeras and a chimera's mean reads.
+# Empty: 30, 1e-5, 0.05, 100000, 0.08, 3
+pcr_cycles =
+pcr_error_rate =
+pcr_indel_share =
+pcr_templates =
+chimera_rate =
+chimera_copies =
+# In-silico PCR: mismatches a primer may have (none in its 3'-most 2 bases). Empty: 3
+max_primer_mismatches =
+# Eukore records (99% 18S types) a eukaryote species takes at most; the Eukore groups that are fungi, and those that
+# are neither protist nor fungus here (comma-separated). Empty: 3; Fungi; Vertebrata,Metazoa,Viridiplantae
+euk_records =
+fungi_groups =
+excluded_groups =
+
+# A scenario's settings, over its defaults in design.py (empty: the default). The same keys exist in [soil].
+[gut]
+# species of each kind (gut: 400, 0, 0; soil: 7300, 1700, 1000)
+prokaryotes =
+protists =
+fungi =
+# samples and their mean read pairs (gut: 30 x 50,000; soil: 30 x 100,000), and the SD of log depth (0.3)
+samples =
+pairs =
+depth_sigma =
+# primers (gut: 515F-Y/806RB, 16S V4; soil: 515F-Y/926R, 16S V4-V5 and 18S V4) and the amplicon's length range
+forward_primer =
+reverse_primer =
+min_amplicon =
+max_amplicon =
+# the core: how many of the most typical species, their prevalence range; the others' prevalence Beta(a,b)
+# (gut: 40, 0.8,1.0, 1.2,2.5; soil: 100, 0.6,1.0, 0.6,1.5)
+core_species =
+core_prevalence =
+prevalence_beta =
+# log-abundance: SD between species, SD between a species' samples, the core's boost, the slope on prevalence
+# (gut: 1.2, 0.8, 1.5, 2.0; soil: 1.7, 1.0, 1.0, 2.0). simulate.py --model_only shows what a change does in seconds.
+abundance_sigma =
+sample_sigma =
+core_boost =
+prevalence_link =
+
+[soil]
+
+[score]
+# The identity a lotus3 OTU needs to a truth OTU's member to match it, and the truth OTUs' clustering identity.
+# Empty: 0.97
+otu_identity =
+
+[tools]
+# ART (art_illumina) and vsearch for the simulation and the scores. Empty: the environment's ([tools] env), else the
+# PATH.
+art =
+vsearch =
+# The micromamba environment download.py creates from envs/lotus3-bench.yaml where art and vsearch are not set, by
+# name (in micromamba's root) or by folder (env_prefix). Empty: lotus3-bench
+env =
+env_prefix =
+# micromamba (or mamba, conda). Empty: the one on the PATH.
+micromamba =
+
+[resources]
+# Threads of lotus3 and the simulation. Empty: the SLURM job's cores, else all.
+threads =
+# Hours after which one lotus3 run is killed (and counted as failed); inside a SLURM job also before its time ends.
+# Empty: 24
+run_timeout_h =
+
+[slurm]
+# benchmarks/run.sh: the steps as SLURM jobs. yes: submit them; no: run them here, one after another. Empty: yes where
+# sbatch is on the PATH.
+use =
+# sbatch's options for every job, then for each kind (as on the command line; no quoted spaces). download: a node that
+# reaches the internet; compute: simulate (and run, evaluate where theirs are empty).
+# e.g. all = --time=2-00:00:00, download = -p nbi-download --cpus-per-task=2 --mem=8G,
+# compute = -p qib-medium,ei-medium --cpus-per-task=32 --mem=64G --localscratch=ssd:200
+all =
+download =
+compute =
+run =
+evaluate =
+# Array tasks of the simulate and lotus3 steps (each a share, then one job for what is left). Empty: 1, 1
+simulate_tasks =
+run_tasks =
+# The jobs' STDOUT and STDERR, <step>.<job>.otxt/.etxt. Empty: sbatch's own (the folder of the call).
+logs =
+# A micromamba environment the jobs' scripts run in (e.g. lotus3-bench, which holds a Python). Empty: none.
+env =
+# yes: temporary files on the job's local disk ($SLURM_LOCAL_SCRATCH; give compute's --localscratch). Empty: no
+local_scratch =
+# Without SLURM: a lock file a step holds while it runs, so that one long job runs at a time on a shared machine.
+# Empty: none.
+lock =

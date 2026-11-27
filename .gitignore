@@ -2,6 +2,10 @@
 # LotuS3 ships Perl (and R) only: keep Python scripts and caches out of the repository
 *.py
 __pycache__/
+# except the simulation benchmark (benchmarks/: Python by the user's decision, 2026-11-27), not part of the pipeline
+!benchmarks/*.py
+!benchmarks/*.sh
+benchmarks/bench.conf
 # Claude Code settings, worktrees and other local agent files
 .claude/
 runs
