@@ -281,12 +281,16 @@ def _tool(name):
 
 @unittest.skipUnless(_tool("vsearch"), "vsearch not found")
 class TestEvaluateRun(TempDir):
-    """A made-up dataset and lotus3 output: a true OTU, a split, a chimera, noise; a missed truth OTU."""
+    """A made-up dataset and lotus3 output: true OTUs, variants, a split, chimeras, noise; a missed truth OTU."""
 
     def test_score(self):
         rng = random.Random(11)
         t1, t2, t3 = (random_seq(rng, 250) for _ in range(3))
-        t1b = t1[:100] + ("A" if t1[100] != "A" else "C") + t1[101:]  # t1's second copy, one difference
+
+        def sub(seq, positions):  # seq with a substitution at each position
+            return "".join(("A" if b != "A" else "C") if i in positions else b for i, b in enumerate(seq))
+
+        t1b = sub(t1, {100})  # t1's second copy, one difference
         ds = os.path.join(self.tmp, "ds")
         os.makedirs(os.path.join(ds, "truth"))
         samples = ["S1", "S2"]
@@ -301,20 +305,30 @@ class TestEvaluateRun(TempDir):
             dict(template=t, S1=c[0], S2=c[1]) for t, _, _, c in templates], ["template", "S1", "S2"])
         common.write_fasta(os.path.join(ds, "truth", "inserts.fna"), [(t, s) for t, _, s, _ in templates])
         chim = t1[:120] + t2[120:]
-        common.write_fasta(os.path.join(ds, "truth", "chimeras.fna"), [("CS1_1", chim)])
+        near_chim = sub(t2, {205, 215, 235, 245})  # a chimera of t2 and a close relative: 98.4% like t2
+        common.write_fasta(os.path.join(ds, "truth", "chimeras.fna"), [("CS1_1", chim), ("CS1_2", near_chim)])
         run = os.path.join(self.tmp, "run")
         os.makedirs(run)
-        noise = "".join(b if i % 15 else ("A" if b != "A" else "C") for i, b in enumerate(t2))  # ~93% like t2
-        otus = [("OTU1", t1, (88, 9)), ("OTU2", t2[:230], (29, 31)), ("OTU3", t1b, (2, 0)),
-                ("OTU4", chim, (5, 0)), ("OTU5", noise, (1, 0))]
+        noise = sub(t2, set(range(0, 250, 15)))  # ~93% like t2
+        otus = [("OTU1", t1, (88, 9)),                    # TP: T1 (ties with its exact copy OTU3; larger)
+                ("OTU2", t2[:230], (29, 31)),             # variant: exact, but OTU7 is larger and 99.2%
+                ("OTU3", t1b, (2, 0)),                    # variant: T1b exact, T1's truth OTU held by OTU1
+                ("OTU4", chim, (5, 0)),                   # chimera
+                ("OTU5", noise, (1, 0)),                  # noise
+                ("OTU6", near_chim, (4, 0)),              # chimera, though at 98.4% to T2 (checked before split)
+                ("OTU7", sub(t2, {10, 60}), (300, 200)),  # TP: T2 at 99.2%, the largest
+                ("OTU8", sub(t1, {20, 40, 60, 80}), (3, 0))]  # split: 98.4% to T1
         common.write_fasta(os.path.join(run, "OTU.fna"), [(o, s) for o, s, _ in otus])
         with open(os.path.join(run, "OTU.txt"), "w") as fh:
             fh.write("OTU\tS1\tS2\n" + "".join(f"{o}\t{c[0]}\t{c[1]}\n" for o, _, c in otus))
         truth = evaluate.Truth(ds, os.path.join(self.tmp, "cache"), _tool("vsearch"), 1, 0.97, "")
         self.assertEqual(len(truth.otus), 3)  # T1 and T1b one truth OTU
         score, rows = evaluate.score_run(truth, run, os.path.join(self.tmp, "work"), _tool("vsearch"), 1, 0.97)
-        self.assertEqual((score["tp"], score["fp"], score["fn"]), (2, 3, 1))
-        self.assertEqual((score["fp_split"], score["fp_chimera"], score["fp_noise"]), (1, 1, 1))
+        self.assertEqual((score["tp"], score["fp"], score["fn"]), (2, 6, 1))
+        self.assertEqual({k: score["fp_" + k] for k in ("chimera", "variant", "split", "noise", "unexplained")},
+                         dict(chimera=2, variant=2, split=1, noise=1, unexplained=0))
+        status = {r["otu"]: r["status"] for r in common.read_tsv(os.path.join(self.tmp, "work", "otus.tsv"))}
+        self.assertEqual((status["OTU1"], status["OTU7"], status["OTU2"]), ("TP", "TP", "variant"))
         self.assertEqual(score["fn_missed"], 1)
         # exact units T1, T1b, T2, T3: OTU1 is T1, OTU3 is T1b, OTU2 T2's first 230 bases (terminal gaps not counted)
         self.assertEqual(score["exact_tp"], 3)
@@ -324,9 +338,11 @@ class TestEvaluateRun(TempDir):
         self.assertEqual(sum(r["truth_otus"] for r in tables["recall_by_reads"]), 3)
 
 
-@unittest.skipUnless(_tool("art"), "ART not found")
 class TestSimulateSample(TempDir):
-    def test_sample_reads(self):
+    """One sample's molecules and reads, by each read simulator found (simulate_metagenomes, ART), and its clean
+    twin's perfect reads."""
+
+    def run_sample(self, simulator):
         rng = random.Random(12)
         templates = {}
         for i in range(3):
@@ -334,24 +350,62 @@ class TestSimulateSample(TempDir):
             templates[f"T{i}"] = dict(id=f"T{i}", species=f"sp{i}", insert=insert, forward=F_OLIGO,
                                       reverse=common.revcomp(R_OLIGO))
         simulate._init_worker(templates)
-        reads, clean, mol = (os.path.join(self.tmp, x) for x in ("reads", "clean", "mol"))
+        reads, clean, mol = (os.path.join(self.tmp, simulator, x) for x in ("reads", "clean", "mol"))
         for d in (reads, clean, mol):
             os.makedirs(d)
-        settings = dict(design.GLOBAL, chimera_rate=0.1)
+        settings = dict(design.GLOBAL, chimera_rate=0.1, read_simulator=simulator)
         job = dict(sample="S01", depth=300, seed=5, weights=[("T0", 5.0), ("T1", 2.0), ("T2", 1.0)],
-                   settings=settings, art=_tool("art"), tmp=os.path.join(self.tmp, "tmp"), reads=reads,
+                   settings=settings, art=_tool("art"), tmp=os.path.join(self.tmp, simulator, "tmp"), reads=reads,
                    molecules=mol, clean_reads=clean)
         res = simulate.simulate_sample(job)
+        if simulator == "protal":
+            simulate.protal_reads(_tool("simulate_metagenomes"), settings, ["S01"], {"S01": res["fasta"]}, reads, 9,
+                                  1, os.path.join(self.tmp, "reads.log"))
         self.assertEqual(res["reads"], 300)
         self.assertEqual(sum(res["counts"].values()) + sum(c["reads"] for c in res["chimeras"]), 300)
         self.assertEqual(sum(res["clean_counts"].values()), 300)
-        for folder in (reads, clean):
+        for folder, ext in ((reads, simulate.READ_EXT[simulator]), (clean, simulate.READ_EXT["perfect"])):
             for k in (1, 2):
-                with gzip.open(os.path.join(folder, f"S01_R{k}.fastq.gz"), "rt") as fh:
+                with gzip.open(os.path.join(folder, f"S01_R{k}{ext}"), "rt") as fh:
                     self.assertEqual(sum(1 for _ in fh) // 4, 300)
-        with gzip.open(os.path.join(clean, "S01_R1.fastq.gz"), "rt") as fh:
+        with gzip.open(os.path.join(clean, f"S01_R1{simulate.READ_EXT['perfect']}"), "rt") as fh:
             next(fh)
             self.assertTrue(next(fh).startswith(F_OLIGO))
+
+    @unittest.skipUnless(_tool("simulate_metagenomes"), "simulate_metagenomes not found")
+    def test_protal_reads(self):
+        self.run_sample("protal")
+
+    @unittest.skipUnless(_tool("art"), "ART not found")
+    def test_art_reads(self):
+        self.run_sample("art")
+
+
+class TestSeeding(unittest.TestCase):
+    """The seeding study's run numbers (as sdm 3.68 measures them for -min_derep_copies auto) and rule family."""
+
+    def test_error_level_and_tail(self):
+        import seeding
+        rng = random.Random(5)
+        seqs = [random_seq(rng, 150) for _ in range(120)]
+        # 120 parents (1000 reads down to 881) over 2 samples, an error of the first (10 reads, under 1000/20) and a
+        # second copy of the second (100 reads: neither an error nor a parent)
+        uniques = [(f"p{i}", s, {0: 1000 - i - (1000 - i) // 2, 1: (1000 - i) // 2}) for i, s in enumerate(seqs)]
+        error = seqs[0][:40] + ("A" if seqs[0][40] != "A" else "C") + seqs[0][41:]
+        copy = seqs[1][:70] + ("A" if seqs[1][70] != "A" else "C") + seqs[1][71:]
+        uniques += [("copy", copy, {0: 100}), ("error", error, {1: 10})]
+        e = seeding.error_level(uniques)
+        top = sum(1000 - i for i in range(100))
+        self.assertEqual((e["parents"], e["wide_parents"], e["uniques"]), (100, 120, 122))
+        self.assertAlmostEqual(e["one_substitution_per_read"], 10 / top)
+        self.assertAlmostEqual(e["tail"], sum(1000 - i for i in range(100, 120)) / top)
+
+    def test_family(self):
+        import seeding
+        self.assertEqual(seeding.family(8), [(8, 1), (4, 2), (3, 3)])
+        self.assertEqual(seeding.family(2), [(2, 1), (1, 2), (1, 3)])
+        self.assertTrue(seeding.passes(seeding.family(8), 3, 3))
+        self.assertFalse(seeding.passes(seeding.family(8), 7, 1))
 
 
 if __name__ == "__main__":

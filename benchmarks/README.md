@@ -16,7 +16,7 @@ else runs offline on compute nodes.
 
 | Step | Script | Runs on | Writes |
 |---|---|---|---|
-| 1 | `download.py` | a download node (1-2 cores) | GTDB's metadata and 16S sequences, Eukore (if fetched), the `lotus3-bench` environment (ART, vsearch): `db_dir` |
+| 1 | `download.py` | a download node (1-2 cores) | GTDB's metadata and 16S sequences, Eukore (if fetched), the `lotus3-bench` environment (vsearch, ART): `db_dir`; checks that `simulate_metagenomes` is there |
 | 2 | `simulate.py` | compute nodes (an array: `--chunk I/N`) | the datasets: reads, mapping file, truth: `data_dir/datasets/<name>/` |
 | 3 | `run_lotus.py` | compute nodes (an array) | lotus3's output, one folder per dataset and run: `results_dir` |
 | 4 | `evaluate.py` | a compute node | the scores and tables: `eval_dir` |
@@ -88,12 +88,18 @@ reads but only 1,800 species a sample.
 error rate is 1e-5 per base and duplication over 30 cycles, so about 4% of gut reads carry an error (more of the
 longer soil amplicons). 8% of reads are
 chimeras: two templates of different species joined at a shared 12-mer, each distinct chimera with about 3 reads.
-ART (`art_illumina -amp -p`) then sequences every molecule once.
+protal's `simulate_metagenomes --illumina_templates` (2.5.28 or later, `[tools] simulate_metagenomes`) then sequences
+every molecule once, with its MiSeq v3 model, all samples of a dataset in one call on all threads.
 
-The default error profile is **MSv1**, not MSv3. ART's MSv3 profile has Q2 in most of its first cycles: only 14% of
-R1s kept an intact primer, and sdm accepted 0.9% of them. With MSv1, 97% of R1 primers are intact, with about 1
-expected error per R1 and 3.9 per R2. The error profile is the assumption that moves the scores most. To match a
-real run, build ART profiles from it with `art_profiler_illumina` and set `[design] art_options = -1 R1.txt -2 R2.txt`.
+The error level is the assumption that moves the scores most. Real MiSeq amplicon runs lose 10-30% of their reads in
+sdm. At MSv3's own qualities (the default), sdm drops 18% of R1 and 35% of R2. Of a real MiSeq 2×250 V4 run (mothur's
+MiSeq SOP data, Kozich et al. 2013) it drops 16.5% and 34%. `[design] mean_quality = 37` gives 15% and 19%.
+
+The errors inside the reads sdm keeps are set apart from the qualities, by `[design] calibration`. The default, 0.3,
+gives the real run's error level: 0.14 reads one substitution from the most abundant sequences per read of theirs
+(`seeding.py --error_only`; its mock 0.10). MSv3's own calibration, 1.5, gives 0.43, three times as many.
+ART, still available as `[design] read_simulator = art`, made reads that sdm dropped 60% of R1 and 99.9% of R2 even
+with its MSv1 profile (its MSv3 profile has Q2 in most of its first cycles).
 
 **Clean twins.** For `[design] clean_replicates` (default replicate 1), each scenario also gets a twin with the same
 templates and read counts as perfect reads: no PCR errors, chimeras or sequencing errors. The gap between a dataset
@@ -114,10 +120,18 @@ DADA2 without its R packages, is reported and does not stop the rest.
   one unit.
 - **Matching.** Each lotus3 OTU is aligned to every truth insert and every simulated chimera. Terminal gaps are not
   counted, so the R1-only representative of an unmerged pair can match its whole insert. An OTU and a truth OTU match
-  at 97% to any member, and matches are assigned one to one, best identity first. Assigned pairs are TP, leftover
-  OTUs are FP, and leftover truth OTUs are FN.
-- **Causes.** Each FP is a split, a chimera, noise (at least 90% like a template) or unexplained. Each FN is absorbed
-  (a lotus3 OTU matches it but holds another truth OTU) or missed.
+  at 97% to any member, and matches are assigned one to one, best identity first. Identities of 99% and more count as
+  equal, and the larger OTU wins, so a large OTU whose representative has a few errors keeps its truth OTU. Assigned
+  pairs are TP, leftover OTUs are FP, and leftover truth OTUs are FN.
+- **Causes.** Each FP is, checked in this order:
+  - a chimera (closer to a simulated chimera than to any template);
+  - a variant (at least 99% like a template whose truth OTU another OTU holds: a real copy split off, for example
+    where lotus3's 200-base clustering window separates a genome's 16S copies that the whole insert keeps together);
+  - a split (the same between 97% and 99%: an error variant split off);
+  - noise (at least 90% like a template);
+  - or unexplained.
+
+  Each FN is absorbed (a lotus3 OTU matches it but holds another truth OTU) or missed.
 - **Further scores.** Exact-sequence F1, per-sample presence F1, species recall, and the share of reads in false OTUs.
 - **Breakdowns.** Recall by a truth OTU's reads and by the number of samples it is in. Recall and precision by group:
   Bacteria, Archaea, protists, fungi. Recall by novelty: a truth OTU's best identity to lotus3's reference chimera
@@ -128,6 +142,75 @@ DADA2 without its R packages, is reported and does not stop the rest.
 replicates for each scenario, clean or noisy, and run), `recall_by_reads.tsv`, `recall_by_samples.tsv`,
 `by_group.tsv`, `recall_by_novelty.tsv` and `failed_runs.tsv`. Each run's folder under `runs/<dataset>/<run>/` lists
 every OTU with its status (`otus.tsv`) and every truth OTU with its status (`truth_otus.tsv`).
+
+## The seeding study (`-derepMin`)
+
+lotus3 seeds its OTUs only from sequences that pass the dereplication rule (`-derepMin`, sdm's `-min_derep_copies`):
+until sdm 3.68 `8:1,4:2,3:3`, at least 8 reads, or 4 reads over 2 samples, or 3 over 3. [`seeding.py`](seeding.py)
+measures what such a rule keeps and drops, and which rule finds the OTUs best:
+
+```bash
+python3 benchmarks/seeding.py                      # every simulated dataset of data_dir
+python3 benchmarks/seeding.py --real DIR --real_map MAP --real_refs MOCK.fasta --real_mock SAMPLE [--real_thin 0.05,0.2,1]
+python3 benchmarks/seeding.py --summary DIR... --out OUT   # the best rule of each dataset; candidate auto formulas
+```
+
+sdm runs once per dataset, as lotus3 runs it, but with every unique kept (`-min_derep_copies 1`). Then:
+- **composition.tsv**: each unique is a template, an error variant (97% or more like one), a chimera, a contaminant
+  or far, by its reads and its samples. This checks the rule's premise that what it drops is noise.
+- **error_level.tsv**: the run's numbers as sdm measures them. Parents are the most abundant uniques that are no
+  substitution from a more abundant one. The error level is the reads one substitution from the top 100 parents
+  (under 1/20 of theirs), per read of theirs. The tail is the reads of parents 101 to 1000 per read of the top 100.
+  Also the share of reads in singletons, the concentration of the top parents and sdm's filtering of read 1 and read 2
+  (`--error_only`: these numbers alone, from the kept sdm output).
+- **rules.tsv**: F1 of the family `X:1,⌈X/2⌉:2,⌈3X/8⌉:3` (X = 8 is the old default) after 97% clustering and a de novo
+  chimera check.
+
+The axes are depth (`[design] depths`: datasets thinned read by read), diversity (gut, `mid`, soil), PCR error
+(`[design] pcr_error_rate`, a data_dir each), chimeras and contaminants (`contaminant_share`). A real run's mock
+(`--real`, e.g. mothur's MiSeq SOP data with `HMP_MOCK.v35.fasta`, or the mockrobiota mocks; `--real_thin` for
+shares of its reads) gives the same composition, error level and rule sweep against the mock's strains.
+
+### Results (November 2026) and `-derepMin auto`
+
+135 simulated datasets (gut, mid and soil; 30 samples at 10,000 to 416,000 read pairs a sample; PCR error 2e-6 to
+4e-5 a base and cycle; error calibration 0.3 and 1.5; contaminants 0 to 2%) and 8 real ones (mothur's SOP mock,
+mockrobiota mock-12 and mock-16 thinned to 4,000 to 1.5 million reads):
+
+- The premise holds only in part. Singletons are where most far noise sits (the SOP mock from every unique: 43 OTUs,
+  23 of them false; from uniques of 2 reads or more: 2 false). But error variants, the bulk of the uniques at every
+  read count, end up in their template's OTU at 97% anyway. Chimeras can't be told apart by their read counts.
+- The error level doesn't move the best rule. Neither PCR error nor sequencing error changed which X won.
+- Diversity and depth do. Diverse runs (mid, soil) want X = 2 at every depth. The old default lost them 0.05 F1 on
+  average (up to 0.11). Simple runs want more reads as depth grows: gut at 100,000 reads a sample 4 to 8, at 416,000
+  up to 48; mocks 8 at 7,000 reads, 48 at 30,000. Their false OTUs are contaminants and cross-talk (real taxa outside
+  the mock, 100% matches in GTDB), which pass a low rule once the run is deep enough.
+- The tail separates the communities and errors hardly move it: mocks 0.002-0.02, gut 0.04-0.07, mid 0.16-0.27, soil
+  0.39-0.41. The share of reads in the top parents doesn't: errors lower it, and a gut is as concentrated as a mock.
+
+sdm 3.68's `-min_derep_copies auto` (lotus3's default `-derepMin auto`) takes X = 6 √(depth / 10,000) × 0.01 / tail
+(tail at least 0.005; depth: mean reads a sample after sdm's filtering), rounded and kept between 2 and 32. F1 lost
+to each dataset's best rule:
+
+| rule | simulated, mean | simulated, worst | real, mean | real, worst |
+| --- | --- | --- | --- | --- |
+| `8:1,4:2,3:3` (old default) | 0.048 | 0.107 | 0.032 | 0.076 |
+| `2:1` | 0.0007 | 0.014 | 0.093 | 0.220 |
+| auto | 0.0008 | 0.015 | 0.012 | 0.050 |
+
+Real lotus3 runs (`-CL vsearch`, no LULU, no reference chimera check; 0.5% contaminants, PCR error 1e-5) agree:
+
+| dataset | auto rule | F1 auto | F1 `8:1,4:2,3:3` |
+| --- | --- | --- | --- |
+| soil, 10,000 reads a sample | `2:1` | 0.803 | 0.714 |
+| gut, 25,000 | `2:1` | 0.872 | 0.856 |
+| gut, 100,000 | `4:1,2:2` | 0.860 | 0.854 |
+
+These runs needed a lotus3 fix. Its VSEARCH de novo chimera check got the OTUs without `;size=` abundances, so it
+found no chimeras at all. A lower rule then let hundreds of chimeric OTUs through (gut, 25,000: F1 0.625 with `2:1`).
+Runs with `-CL vsearch`, swarm or CD-HIT whose chimera check ran in VSEARCH were affected, whatever the rule.
+
+The fit was for 97% OTUs (UPARSE, VSEARCH: lotus3's defaults). Swarm, UNOISE3 and DADA2 weren't studied.
 
 ## Tests
 

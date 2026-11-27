@@ -10,13 +10,19 @@ whose amplicons share a truth OTU count as one unit; species recall is given bes
 Matching: each sequence of lotus3's OTU.fna against every truth insert and every simulated chimera (vsearch
 --usearch_global, --iddef 2: terminal gaps not counted, so that a representative of unmerged pairs, which is its R1,
 matches the whole insert; query coverage at least 90%). A lotus3 OTU and a truth OTU match where the OTU is at least
-otu_identity like any member; matches are assigned one to one, best identity first. Assigned pairs are true
-positives, lotus3 OTUs left over false positives, truth OTUs left over false negatives.
+otu_identity like any member; matches are assigned one to one, best identity first, where identities of 99% and more
+count as equal and the larger OTU wins (a large OTU whose representative holds a few errors keeps its truth OTU against
+a small exact copy). Assigned pairs are true positives, lotus3 OTUs left over false positives, truth OTUs left over
+false negatives.
 
-Every false positive gets a cause: split (at least otu_identity like a truth OTU another lotus3 OTU holds), chimera
-(closer to a simulated chimera than to any template, and at least otu_identity like it), noise (90% or more like a
-template) or unexplained. Every false negative: absorbed (a lotus3 OTU is at least otu_identity like it but holds
-another truth OTU) or missed.
+Cross-talk and contaminant templates (simulate.py's contaminant_share) are no truth. Every false positive gets a
+cause, in this order: contaminant (at least otu_identity like a cross-talk or contaminant template, and closer to it
+than to any other), chimera (closer to a simulated chimera than to any template, and at
+least otu_identity like it; checked first, as a chimera of close relatives is near a parent's truth OTU), variant (99%
+or more like a template whose truth OTU another lotus3 OTU holds: a real copy split off, as where lotus3's 200-base
+clustering window separates a genome's 16S copies that the whole insert keeps together), split (the same at
+otu_identity to 99%: an error variant split off), noise (90% or more like a template) or unexplained. Every false
+negative: absorbed (a lotus3 OTU is at least otu_identity like it but holds another truth OTU) or missed.
 
 Beside the OTU F1: an exact-sequence F1 (units: distinct inserts; a match: 100% identity over the whole OTU), the
 per-sample presence F1 of the matched pairs (OTU.txt against the truth's reads per sample), species recall, the share
@@ -39,7 +45,9 @@ import sys
 import common
 import run_lotus
 
-SCORE_VERSION = 1  # raise when a change alters a score
+SCORE_VERSION = 3  # raise when a change alters a score (2: chimera before split, near-exact ties, variant; 3: contaminants)
+CONTAMINANT = "CONTAMINANT_"  # the prefix of cross-talk and contaminant templates in the search database
+NEAR_EXACT = 99.0  # identity at which a representative counts as the template itself (errors in a few bases)
 READ_BINS = [(1, 1, "1"), (2, 9, "2-9"), (10, 99, "10-99"), (100, 999, "100-999"), (1000, None, ">=1000")]
 SAMPLE_BINS = [(1, 1, "1"), (2, 3, "2-3"), (4, 10, "4-10"), (11, None, ">=11")]
 MIN_QCOV = 90.0
@@ -109,9 +117,13 @@ class Truth:
         truth = os.path.join(folder, "truth")
         self.samples = load_json(os.path.join(folder, "dataset.json"))["samples"]
         self.templates = {r["template"]: r for r in common.read_tsv(os.path.join(truth, "templates.tsv"))}
-        self.counts = {r["template"]: {s: int(r[s]) for s in self.samples}
-                       for r in common.read_tsv(os.path.join(truth, "template_counts.tsv"))}
-        inserts = dict(common.read_fasta(os.path.join(truth, "inserts.fna"), wanted=set(self.counts)))
+        counts = {r["template"]: {s: int(r[s]) for s in self.samples}
+                  for r in common.read_tsv(os.path.join(truth, "template_counts.tsv"))}
+        # cross-talk and contaminants are no truth: an OTU of theirs is a false one (cause contaminant)
+        self.counts = {t: c for t, c in counts.items() if self.templates[t].get("kind") != "contaminant"}
+        all_inserts = dict(common.read_fasta(os.path.join(truth, "inserts.fna"), wanted=set(counts)))
+        self.contaminants = {t: s for t, s in all_inserts.items() if t not in self.counts}
+        inserts = {t: s for t, s in all_inserts.items() if t in self.counts}
         self.inserts = inserts
         os.makedirs(cache, exist_ok=True)
         log = os.path.join(cache, "vsearch.log")
@@ -207,6 +219,7 @@ def score_run(truth, run_dir, work, vsearch, threads, identity):
     records = [(t, truth.inserts[t]) for t in sorted(truth.counts)]
     if os.path.isfile(truth.chimeras):
         records += [(n, s) for n, s in common.read_fasta(truth.chimeras)]
+    records += [(CONTAMINANT + t, s) for t, s in sorted(truth.contaminants.items())]
     common.write_fasta(db, records)
     query = os.path.join(work, "otus.fna")
     common.write_fasta(query, ((o, otus[o]) for o in otu_ids))
@@ -217,6 +230,7 @@ def score_run(truth, run_dir, work, vsearch, threads, identity):
                           "--userfields", "query+target+id2+qcov"], log)
     best = {}         # otu -> {truth otu: identity}
     best_chimera = {}
+    best_contaminant = {}
     exact = {}        # otu -> exact units it holds whole
     with open(hits) as fh:
         for line in fh:
@@ -230,17 +244,21 @@ def score_run(truth, run_dir, work, vsearch, threads, identity):
                 cell[totu] = max(cell.get(totu, 0.0), ident)
                 if ident >= 100.0 and qcov >= 100.0:
                     exact.setdefault(q, set()).add(truth.unit_of[t])
+            elif t.startswith(CONTAMINANT):
+                best_contaminant[q] = max(best_contaminant.get(q, 0.0), ident)
             else:
                 best_chimera[q] = max(best_chimera.get(q, 0.0), ident)
     threshold = identity * 100.0
     reads = {o: sum(table.get(o, {}).values()) for o in otu_ids}
     near = {o: {totu for totu, ident in cell.items() if ident >= threshold} for o, cell in best.items()}
-    match = greedy([(-ident, -truth.otus[totu]["reads"], -reads.get(o, 0), o, totu)
+    # best identity first, but NEAR_EXACT and above count as equal and the larger OTU wins: a large OTU whose
+    # representative holds a few errors keeps its truth OTU against a small exact copy
+    match = greedy([(-min(ident, NEAR_EXACT), -reads.get(o, 0), -ident, -truth.otus[totu]["reads"], o, totu)
                     for o, cell in best.items() for totu, ident in cell.items() if ident >= threshold])
     matched_truth = {v: k for k, v in match.items()}
     absorbed = {totu for ts in near.values() for totu in ts}
     otu_rows = []
-    causes = dict(split=0, chimera=0, noise=0, unexplained=0)
+    causes = dict(contaminant=0, chimera=0, variant=0, split=0, noise=0, unexplained=0)
     fp_reads = 0.0
     group_fp = {}
     for o in otu_ids:
@@ -251,10 +269,13 @@ def score_run(truth, run_dir, work, vsearch, threads, identity):
             status, totu = "TP", match[o]
         else:
             totu = nearest
-            if near.get(o):
-                status = "split"
+            if best_contaminant.get(o, 0.0) >= threshold and best_contaminant[o] > max(bt or 0.0,
+                                                                                       best_chimera.get(o, 0.0)):
+                status = "contaminant"  # cross-talk or a contaminant: real DNA, not the sample's
             elif best_chimera.get(o, 0.0) >= threshold and best_chimera[o] > (bt or 0.0):
-                status = "chimera"
+                status = "chimera"  # before split: a chimera of close relatives is near a parent's truth OTU
+            elif near.get(o):
+                status = "variant" if bt >= NEAR_EXACT else "split"
             elif bt is not None and bt >= 90.0:
                 status = "noise"
             else:

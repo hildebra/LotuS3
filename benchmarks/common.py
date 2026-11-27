@@ -33,6 +33,7 @@ SCRATCH_VARIABLE = "LOTUS_BENCH_SCRATCH"  # run.sh sets it to a SLURM job's loca
 PATH_KEYS = {("paths", k) for k in ("db_dir", "data_dir", "results_dir", "eval_dir", "scratch_dir")} | {
     ("databases", "gtdb"), ("databases", "eukore"), ("lotus3", "binary"), ("lotus3", "config"),
     ("tools", "art"), ("tools", "vsearch"), ("tools", "micromamba"), ("tools", "env_prefix"),
+    ("tools", "simulate_metagenomes"), ("tools", "sdm"),
     ("slurm", "logs"), ("slurm", "lock")}
 CHECK_DUE = 3  # exit status of --check when something is due
 

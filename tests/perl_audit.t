@@ -321,6 +321,40 @@ case test_swarm_version_sets_citation => sub {
     }
 };
 
+case test_derepmin_auto_needs_sdm_3_68 => sub {
+    my $t = shift;
+    # an sdm reporting $TEST_SDM_VERSION; the run stops after option handling (probe)
+    write_text("$t->{tools}/sdm", "#!/usr/bin/env perl\nprint \"sdm \$ENV{TEST_SDM_VERSION} beta\\n\";\n");
+    chmod 0755, "$t->{tools}/sdm";
+    write_text($t->{cfg}, read_text($t->{cfg}) =~ s/^sdm .*$/sdm $t->{tools}\/sdm/mr);
+    my $body = 'prepLtsOptions(); print "DEREP=[$dereplicate_minsize]\n";';
+    my @miseq = ('-p', 'miSeq', '-CL', 'vsearch');
+    for my $c (['3.68', [], 'auto', 0], ['3.67', [], '8:1,4:2,3:3', 1], ['3.68', ['-derepMin', '4:1,2:2'], '4:1,2:2', 0],
+               ['3.67', ['-derepMin', '2'], '2', 0]) {
+        my ($version, $extra, $want, $warned) = @$c;
+        subtest "sdm $version -derepMin " . (@$extra ? $extra->[1] : 'default') => sub {
+            $t->{env}{TEST_SDM_VERSION} = $version;
+            my $output = $t->probe($body, extra => [@miseq, @$extra])->{output};
+            contains($output, "DEREP=[$want]\n");
+            if ($warned) { contains($output, 'predates -derepMin auto') } else { lacks($output, 'predates -derepMin auto') }
+        };
+    }
+    subtest 'explicit auto with sdm 3.67 stops' => sub {
+        $t->{env}{TEST_SDM_VERSION} = '3.67';
+        contains($t->probe($body, extra => [@miseq, '-derepMin', 'auto'], ok => 0)->{output},
+                 '-derepMin auto requires SDM >= 3.68');
+    };
+    subtest 'invalid rule stops' => sub {
+        $t->{env}{TEST_SDM_VERSION} = '3.68';
+        contains($t->probe($body, extra => [@miseq, '-derepMin', 'automatic'], ok => 0)->{output},
+                 "-derepMin has invalid syntax 'automatic'");
+    };
+    subtest 'ONT keeps every read' => sub {
+        $t->{env}{TEST_SDM_VERSION} = '3.67';
+        contains($t->probe($body)->{output}, "DEREP=[0]\n");
+    };
+};
+
 case test_semantic_version_comparison => sub {
     my $t = shift;
     $t->probe('die "wrong version order" if version_at_least("0.9", "0.25") || version_at_least("3.9", "3.43") || !version_at_least("2.28.1", "2.28");');
@@ -554,26 +588,28 @@ case test_usearch_versions_parse_from_both_banner_styles => sub {
     }
 };
 
-case test_usearch_denovo_chimera_check_restores_plain_otu_ids => sub {
+case test_denovo_chimera_check_gets_sizes_and_restores_plain_otu_ids => sub {
     my $t = shift;
     $t->fake_usearch;
     my %seqs = (OTU_1 => 'ACGTACGTAA', OTU_2 => 'CCGGTTAACC', OTU_3 => 'TTTTGGGGCC');
     my $body = <<'PERL';
 $lotus_tempDir = "$outdir/tmp"; ensure_dir($lotus_tempDir); ensure_dir($logDir); ensure_dir($extendedLogD);
-$usBin = $ENV{TEST_USEARCH}; $VSBin = $usBin; $VSused = 0; $ClusterPipe = 8; $noChimChk = 0;
+$usBin = $ENV{TEST_USEARCH}; $VSBin = $usBin; $VSused = $ENV{TEST_VSUSED}; $ClusterPipe = 8; $noChimChk = 0;
 $useVsearch = $ENV{TEST_USE_VSEARCH}; $usearchVer = $ENV{TEST_USEARCH_MAJOR};
 chimera_denovo("$outdir/otus.fna", "$outdir/otu_matrix.txt");
 PERL
-    # (useVsearch, usearch major) -> expected USEARCH chimera command and extra options
-    for my $c (['0', '11', '-uchime3_denovo', []], ['-1', '12', '-uchime3_denovo', []],
-               ['-1', '9', '-uchime2_denovo', ['-abskew', '16']], ['-1', '8', '-uchime_denovo', ['-abskew', '2']]) {
-        my ($use_vsearch, $major, $command, $opts) = @$c;
-        subtest "useVsearch=$use_vsearch usearch=$major" => sub {
+    # (useVsearch, usearch major, VSEARCH used) -> expected chimera command and extra options; the stand-in, as
+    # VSEARCH or USEARCH, fails without ;size= labels sorted by size (unlabelled, VSEARCH finds no chimera)
+    for my $c (['0', '11', 0, '-uchime3_denovo', []], ['-1', '12', 0, '-uchime3_denovo', []],
+               ['-1', '9', 0, '-uchime2_denovo', ['-abskew', '16']], ['-1', '8', 0, '-uchime_denovo', ['-abskew', '2']],
+               ['1', '11', 1, '-uchime_denovo', ['-abskew', '2']]) {
+        my ($use_vsearch, $major, $vsused, $command, $opts) = @$c;
+        subtest "useVsearch=$use_vsearch usearch=$major VSEARCH=$vsused" => sub {
             -d $t->{out} or mkdir $t->{out} or die "$t->{out}: $!\n";
             write_text("$t->{out}/otus.fna", join '', map { ">$_\n$seqs{$_}\n" } sort keys %seqs);
             write_text("$t->{out}/otu_matrix.txt", "OTU\ts1\ts2\nOTU_1\t1\t2\nOTU_2\t10\t5\nOTU_3\t7\t0\n");
             unlink $t->{usearch_calls};
-            @{ $t->{env} }{qw(TEST_USE_VSEARCH TEST_USEARCH_MAJOR)} = ($use_vsearch, $major);
+            @{ $t->{env} }{qw(TEST_USE_VSEARCH TEST_USEARCH_MAJOR TEST_VSUSED)} = ($use_vsearch, $major, $vsused);
             $t->probe($body);
             my $text = read_text("$t->{out}/otus.fna");
             lacks($text, ';size=');

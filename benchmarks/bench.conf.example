@@ -61,27 +61,43 @@ vsearch_premerge = -CL vsearch -mergePreClusterReads 1
 [design]
 # full: the benchmark; tiny: a few small samples of each scenario (a test of the scripts, minutes). Empty: full
 preset =
-# Scenarios (comma-separated: gut, soil), replicates of each, and the replicates that also get a clean twin (the same
-# community and read counts as perfect reads, no PCR errors or chimeras). Empty: gut,soil; 3; 1
+# Scenarios (comma-separated: gut, soil, mid), replicates of each, and the replicates that also get a clean twin (the
+# same community and read counts as perfect reads, no PCR errors or chimeras; 0: none). Empty: gut,soil; 3; 1
 scenarios =
 replicates =
 clean_replicates =
+# A depth series: datasets <name>_d<pairs> of the replicates in depth_replicates, every sample thinned read by read
+# to this mean of read pairs (comma-separated, e.g. 10000,25000,50000), their truth recounted. Empty: none; 1
+depths =
+depth_replicates =
 # The seed every random draw derives from. Empty: 20261127
 seed =
-# Reads: length, ART's error profile (art_illumina -ss) and more ART options (e.g. -qs 2 -qs2 2). Empty: 250, MSv1,
-# none. Not MSv3: its first cycles are mostly Q2, so that sdm rejects 99% of the reads (design.py).
+# Reads: their length, and who makes them: protal (simulate_metagenomes --illumina_templates, [tools]
+# simulate_metagenomes) or art (art_illumina). Empty: 250, protal
 read_length =
+read_simulator =
+# simulate_metagenomes: its instrument model (--sequencer: MSv3, NovaSeq, HS25, ...), the reads' mean written
+# quality and its error calibration (the errors alone, not the qualities). Empty: MSv3, its own qualities, 0.3: sdm
+# drops 18% of R1 and 35% of R2, and the reads hold the real run's errors (seeding.py's error level 0.14), as a real
+# MiSeq 2x250 V4 run (mothur's MiSeq SOP data: 16.5%, 34%, 0.14); MSv3's own calibration (1.5) makes 3 times as many
+sequencer =
+mean_quality =
+calibration =
+# ART: its error profile (art_illumina -ss) and more of its options (e.g. -qs 2 -qs2 2). Empty: MSv1, none. ART's
+# reads are noisier than real ones: sdm dropped 60% of R1 (design.py).
 art_profile =
 art_options =
-# PCR: cycles, polymerase errors per base and duplication, the share of them that are 1-base indels, SSU copies
-# entering one sample's PCR, the share of reads that are chimeras and a chimera's mean reads.
-# Empty: 30, 1e-5, 0.05, 100000, 0.08, 3
+# PCR: cycles, polymerase errors per base and duplication (Taq about 1e-5, high-fidelity polymerases about 1e-6), the
+# share of them that are 1-base indels, SSU copies entering one sample's PCR, the share of reads that are chimeras, a
+# chimera's mean reads, and the share of chimeras that break at one of a few fixed places (and so recur across
+# samples). Empty: 30, 1e-5, 0.05, 100000, 0.08, 3, 0.7
 pcr_cycles =
 pcr_error_rate =
 pcr_indel_share =
 pcr_templates =
 chimera_rate =
 chimera_copies =
+chimera_hotspots =
 # In-silico PCR: mismatches a primer may have (none in its 3'-most 2 bases). Empty: 3
 max_primer_mismatches =
 # Eukore records (99% 18S types) a eukaryote species takes at most; the Eukore groups that are fungi, and those that
@@ -90,7 +106,8 @@ euk_records =
 fungi_groups =
 excluded_groups =
 
-# A scenario's settings, over its defaults in design.py (empty: the default). The same keys exist in [soil].
+# A scenario's settings, over its defaults in design.py (empty: the default). The same keys exist in [soil] and [mid]
+# (mid: 2,000 prokaryotes of water habitats, 16S V4, 75,000 pairs a sample; for the seeding study's diversity axis).
 [gut]
 # species of each kind (gut: 400, 0, 0; soil: 7300, 1700, 1000)
 prokaryotes =
@@ -119,14 +136,20 @@ prevalence_link =
 
 [soil]
 
+[mid]
+
 [score]
 # The identity a lotus3 OTU needs to a truth OTU's member to match it, and the truth OTUs' clustering identity.
 # Empty: 0.97
 otu_identity =
 
 [tools]
-# ART (art_illumina) and vsearch for the simulation and the scores. Empty: the environment's ([tools] env), else the
-# PATH.
+# protal's simulate_metagenomes (2.5.28 or later: --illumina_templates; built from the ribotal repository with cmake
+# --build build --target simulate_metagenomes), ART (art_illumina, for [design] read_simulator = art) and vsearch
+# (the truth and the scores); sdm for seeding.py (empty: bin/sdm beside [lotus3] binary). Empty: the environment's
+# ([tools] env), else the PATH.
+simulate_metagenomes =
+sdm =
 art =
 vsearch =
 # The micromamba environment download.py creates from envs/lotus3-bench.yaml where art and vsearch are not set, by

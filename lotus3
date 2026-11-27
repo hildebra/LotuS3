@@ -271,7 +271,8 @@ my $id_OTU_noise =
   .99;   # Id threshold for error correction (noise removal) round #Default: .99
 my $uthreads                = -1;
 my $sdmThreads              = -1;
-my $dereplicate_minsize_def = "8:1,4:2,3:3"; # Discard clusters < dereplicate_minsize in error correction round #Default: 2 for UPARSE, 4 for otupipe
+my $dereplicate_minsize_def = "auto"; # SDM >= 3.68 sets the rule from the run's depth and diversity (benchmarks/README.md); an older SDM gets 8:1,4:2,3:3 (checkLtsVer)
+my $dereplicate_minsize_fixed = "8:1,4:2,3:3"; # the default rule before -derepMin auto
 my $dereplicate_minsize = -1;
 my $coarseDerep; # Optional SDM coarse-dereplication ANI, expressed as a fraction.
 my $minReadMergeBP_def = 12; # SDM 3.67 default minimum read-pair overlap (bp) for merging
@@ -2090,42 +2091,38 @@ sub chimera_denovo($$){
 		$chimOut = "$extendedLogD/chimeras_denovo.fa";
 	}
 	
-	my $progUsed = "vsearch uchime";
-	$cmd = "$VSBin -uchime_denovo $OTUfa -chimeras $chimOut -nonchimeras $lotus_tempDir/tmp1.fa -abskew $chimera_absskew -log $logDir/chimera_dn.log;";
-
 	#die "\n\n$usearchVer\n";
-	# USEARCH de novo checks take abundances from ;size=N; labels and need input
-	# sorted by decreasing size (usearch12 dies without either). The labels are
-	# removed again below, so downstream OTU IDs keep matching the OTU matrix.
-	my ($usearchDenovo, $usearchDenovoOpts) = ("", "");
+	# VSEARCH and USEARCH de novo checks take abundances from ;size=N; labels, USEARCH also needs input sorted by
+	# decreasing size (usearch12 dies without either). Without labels every OTU counts 1, none can be a chimera's
+	# parent (-abskew) and no chimera is found. The labels are removed again below, so downstream OTU IDs keep
+	# matching the OTU matrix.
+	my ($denovoBin, $denovoCmd, $denovoOpts, $progUsed) = ($VSBin, "-uchime_denovo", "-abskew $chimera_absskew", "vsearch uchime");
 	if ($useVsearch ==0 && $usearchVer >= 10 && !$VSused ) {
 		if ( $usearchVer == 10 && !usearch_version_at_least("10.0.241") ) {
 			#really dirty hack..
-			$cmd ="$VSBinOri -uchime_denovo $OTUfa -chimeras $chimOut -nonchimeras $lotus_tempDir/tmp1.fa -abskew $chimera_absskew -log $logDir/chimera_dn.log;";
+			$denovoBin = $VSBinOri;
 			printL "Can't do de novo chimer filter, since usearch 10.0.240 currently has a bug with this\nUsing vsearch chimera detection instead\n","w";
 		}
 		else {
-			($usearchDenovo, $progUsed) = ("-uchime3_denovo", "usearch uchime3");
+			($denovoBin, $denovoCmd, $denovoOpts, $progUsed) = ($usBin, "-uchime3_denovo", "", "usearch uchime3");
 		}
 	} elsif ( $usearchVer >= 12 && !$VSused ) {
-		($usearchDenovo, $progUsed) = ("-uchime3_denovo", "usearch uchime3");
+		($denovoBin, $denovoCmd, $denovoOpts, $progUsed) = ($usBin, "-uchime3_denovo", "", "usearch uchime3");
 	} elsif ( $usearchVer >= 9 && !$VSused ) {
-		($usearchDenovo, $usearchDenovoOpts, $progUsed) = ("-uchime2_denovo", "-abskew 16", "usearch uchime2");
+		($denovoBin, $denovoCmd, $denovoOpts, $progUsed) = ($usBin, "-uchime2_denovo", "-abskew 16", "usearch uchime2");
 	} elsif ( !$VSused ) { #older usearch, run via $VSBin (= $usBin)
-		($usearchDenovo, $usearchDenovoOpts, $progUsed) = ("-uchime_denovo", "-abskew $chimera_absskew", "usearch uchime");
+		($denovoBin, $progUsed) = ($usBin, "usearch uchime");
 	}
-	if ($usearchDenovo ne "") {
-		write_size_sorted_fasta($OTUfa, getOTUsize($otuMatrix), "$OTUfa.srt");
-		$cmd = "$usBin $usearchDenovo $OTUfa.srt $usearchDenovoOpts -chimeras $chimOut -nonchimeras $lotus_tempDir/tmp1.fa -log $logDir/chimera_dn.log;";
-		$cmd .= "rm -f $OTUfa.srt\n";
-	}
+	write_size_sorted_fasta($OTUfa, getOTUsize($otuMatrix), "$OTUfa.srt");
+	$cmd = "$denovoBin $denovoCmd $OTUfa.srt $denovoOpts -chimeras $chimOut -nonchimeras $lotus_tempDir/tmp1.fa -log $logDir/chimera_dn.log;";
+	$cmd .= "rm -f $OTUfa.srt\n";
 
 	#die $cmd."\n";
 	$cmd .= "\nrm -f $OTUfa\nmv -f $lotus_tempDir/tmp1.fa $OTUfa";
 	if ( systemL($cmd) != 0 ) {
 		printL( "uchime de novo failed// aborting\n", 1 );
 	}
-	strip_fasta_size_labels($OTUfa) if ($usearchDenovo ne "");
+	strip_fasta_size_labels($OTUfa);
 	#$usearchVer is set to 11 whenever vsearch is used, so test $VSused first
 	if ($VSused) {
 		$citations .= "Vsearch v$vsearchVer chimera detection deNovo: Rognes T, Flouri T, Nichols B, Quince C, Mahé F. 2016. VSEARCH: A versatile open source tool for metagenomics. PeerJ 2016:1–22.\n";
@@ -4252,7 +4249,7 @@ my @clustering_options = (
   ['-count_chimeras <T|F>', 'Include chimeras in OTU/ASV counts (a bare -count_chimeras means T). Default: F.'],
   ['-deactivateChimeraCheck <0|1|2|3>', '(0) run all chimera checks; (1) deactivate all chimera checks; (2) deactivate de novo chimera checks; (3) deactivate reference-based chimera checks. Default: 0.'],
   ['-coarseDerep <ANI>', 'Use internal SDM coarse grouping at ANI 0.95 through 1.0 (inclusive; disabled by default). Preserve ordinary exact dereplicates, representative HQ reads and seed extension. Requires SDM with exact output support.'],
-  ['-derepMin <rule>', 'Minimum abundance rule for dereplicated clusters before clustering/noise removal (ignored by Savont). Rules can be compound, e.g. 8:1,4:2,3:3.'],
+  ['-derepMin <rule>', 'Minimum abundance rule for dereplicated clusters before clustering/noise removal (ignored by Savont). X:Y = at least X reads in total, found in at least Y samples; a bare X = X reads in total; rules can be compound (any one passes), e.g. 8:1,4:2,3:3. Default: auto (SDM >= 3.68 sets the rule from the run\'s read depth and diversity and logs it; an older SDM gets 8:1,4:2,3:3); 0 for PacBio and ONT (every read kept).'],
   ['-readOverlap <num>', 'Maximum expected overlap between paired reads (legacy FLASH setting; currently not used). Default: 250.'],
   ['-endRem <string>', 'Sequence, usually reverse primer/adaptor, after which OTU sequence output is trimmed. This duplicates the ReversePrimer mapping-file option but gives manual control. Default: none.'],
   ['-xtalk <0|1>', '(1) check for index cross-talk. This requires USEARCH v11. Default: 0.']
@@ -5073,6 +5070,13 @@ sub checkLtsVer($) {
         if ( $sdmVstr =~ m/This is sdm version (\d+(?:\.\d+)+)/i ) {
             $sdmVer = $1;
         }
+    }
+
+    if ($dereplicate_minsize eq 'auto' && $TaxOnly eq '0' && !$onlyTaxRedo && !version_at_least($sdmVer, '3.68')) {
+        die "-derepMin auto requires SDM >= 3.68; found SDM $sdmVer at $sdmBin.\n" if $userProvidedOption{derepMin};
+        printL "SDM $sdmVer at $sdmBin predates -derepMin auto (SDM 3.68): dereplication rule $dereplicate_minsize_fixed. "
+            . "Update the sdm executable configured in '$lotusCfg'.\n", "w";
+        $dereplicate_minsize = $dereplicate_minsize_fixed;
     }
 
     if ($platform eq 'ont' && $TaxOnly eq '0' && !$onlyTaxRedo
@@ -6593,8 +6597,8 @@ sub validate_option_combinations {
     push @problems, "Unsupported -tax_group '$organism'" unless $organism =~ /^(?:bacteria|fungi|eukarya)$/;
     push @problems, "-minReadMergeBP must be an integer of at least 8 (got '$minReadMergeBP')"
         unless $minReadMergeBP =~ /^\d+$/ && $minReadMergeBP >= 8;
-    push @problems, "-derepMin has invalid syntax '$dereplicate_minsize'"
-        unless defined($dereplicate_minsize) && $dereplicate_minsize =~ /^\d+(?::\d+)?(?:,\d+(?::\d+)?)*$/;
+    push @problems, "-derepMin has invalid syntax '$dereplicate_minsize' (auto, or rules such as 8:1,4:2,3:3)"
+        unless defined($dereplicate_minsize) && $dereplicate_minsize =~ /^(?:auto|\d+(?::\d+)?(?:,\d+(?::\d+)?)*)$/;
     push @problems, "-vsearch_iddef must be between 0 and 4" if defined($vsearch_iddef) && ($vsearch_iddef < 0 || $vsearch_iddef > 4);
     push @problems, "-forwardPrimer contains non-IUPAC characters" if $fwdPrimSeq ne "" && $fwdPrimSeq =~ /[^ACGTRYSWKMBDHVNUI]/i;
     push @problems, "-reversePrimer contains non-IUPAC characters" if $revPrimSeq ne "" && $revPrimSeq =~ /[^ACGTRYSWKMBDHVNUI]/i;

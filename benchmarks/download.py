@@ -10,8 +10,9 @@ Items:
           <db_dir>/gtdb/r<R>/ (MD5-checked against the release's MD5SUM.txt). With [databases] gtdb set: only checked.
   eukore  the Eukore package (protists and fungi; needed where a scenario has eukaryotes): [databases] eukore checked;
           else the archives of [databases] eukore_urls fetched and unpacked into <db_dir>/eukore/.
-  env     the micromamba environment of envs/lotus3-bench.yaml (ART, vsearch), unless [tools] art and vsearch
-          are set or the environment holds both.
+  env     the micromamba environment of envs/lotus3-bench.yaml (vsearch, ART), unless the tools the design needs are
+          found: vsearch, and simulate_metagenomes ([tools] simulate_metagenomes; built from protal's repository,
+          2.5.28 or later) or, with [design] read_simulator = art, ART.
   lotus3  [lotus3] binary answers -v, and its configuration (lOTUs.cfg) is there: checked, nothing fetched.
 
 An item is done when its stamp (<db_dir>/.stamps/<item>.json) holds the key it would write now.
@@ -100,8 +101,13 @@ class Download:
         if item == "eukore":
             return not self.needs_eukaryotes or sources.eukore_check(self.conf.eukore()) is None
         if item == "env":
-            return bool(self.conf.tool("art", required=False) and self.conf.tool("vsearch", required=False))
+            return all(self.conf.tool(t, required=False) for t in self.env_tools())
         return True
+
+    def env_tools(self):
+        """The benchmark's own tools: vsearch, and the read simulator's (ART from the environment;
+        simulate_metagenomes is built from protal's repository, [tools] simulate_metagenomes)."""
+        return ["vsearch", "art" if self.settings["read_simulator"] == "art" else "simulate_metagenomes"]
 
     def do(self, item):
         getattr(self, "do_" + item)()
@@ -171,16 +177,18 @@ class Download:
         common.say(f"eukore: package {package} (format {sources.eukore_format(package)})")
 
     def do_env(self):
-        if self.conf.get("tools", "art") and self.conf.get("tools", "vsearch"):
-            common.say("env: [tools] art and vsearch are set: no environment needed")
-            return
+        tools = self.env_tools()
         if self.present("env"):
-            common.say(f"env: ART and vsearch found ({self.conf.tool('art')}, {self.conf.tool('vsearch')})")
+            common.say("env: " + ", ".join(f"{t} {self.conf.tool(t)}" for t in tools))
             return
+        if "simulate_metagenomes" in tools and not self.conf.tool("simulate_metagenomes", required=False):
+            raise SystemExit("env: simulate_metagenomes not found: build it from protal's repository (cmake --build "
+                             "build --target simulate_metagenomes, 2.5.28 or later) and set [tools] "
+                             "simulate_metagenomes, or set [design] read_simulator = art")
         mamba = self.conf.get("tools", "micromamba") or next(
             (shutil.which(x) for x in ("micromamba", "mamba", "conda") if shutil.which(x)), "")
         if not mamba:
-            raise SystemExit("env: no micromamba, mamba or conda: set [tools] micromamba, or [tools] art and vsearch")
+            raise SystemExit("env: no micromamba, mamba or conda: set [tools] micromamba, or the tools' paths in [tools]")
         env = self.conf.get("tools", "env", "lotus3-bench")
         argv = [mamba, "create", "-y", "-n", env, "-f", ENV_YAML]
         if self.conf.get("tools", "env_prefix"):
@@ -189,7 +197,7 @@ class Download:
         if subprocess.run(argv).returncode != 0:
             raise SystemExit("env: creating the environment failed (above)")
         if not self.present("env"):
-            raise SystemExit(f"env: created, but ART or vsearch not found in {self.conf.env_prefix() or env}")
+            raise SystemExit(f"env: created, but {' or '.join(tools)} not found in {self.conf.env_prefix() or env}")
 
     def do_lotus3(self):
         binary = self.conf.lotus3()

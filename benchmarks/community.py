@@ -14,7 +14,10 @@ that errors stack as lineages do); the later ones, each in a read at most, are d
 
 Chimeras: chimera_rate of a sample's reads; each distinct chimera has 1 + Geometric reads (mean chimera_copies), its
 parents two templates of different species drawn by their reads in the sample, joined where they share a 12-mer
-near the same relative position (template switching needs homology); a pair without one is drawn again.
+near the same relative position (template switching needs homology); a pair without one is drawn again. Most
+(chimera_hotspots) break at one of a few fixed places (conserved stretches), so that common parents make the same
+chimera in many samples, as real PCRs do: a seeding rule that asks for a sequence in several samples does not get
+rid of them.
 """
 import math
 import random
@@ -119,13 +122,21 @@ def pcr_reads(rng, insert, n_reads, n0, cycles, rate, indel_share):
     return out
 
 
-def chimera(rng, a, b, k=12, window=40, tries=10):
+HOTSPOTS = (0.3, 0.5, 0.7)  # where most template switches happen, as a share of the 5' parent's length
+
+
+def chimera(rng, a, b, k=12, window=40, tries=10, hotspot_share=0.0):
     """A chimera of inserts a (5' part) and b (3' part), joined at a k-mer both share near the same relative position
-    -> (sequence, breakpoint in a) or None."""
+    -> (sequence, breakpoint in a) or None. With hotspot_share, that share of tries breaks at one of HOTSPOTS
+    (conserved stretches, where polymerases switch templates most): the same parents then make the same chimera in
+    every sample, as in real PCRs."""
     if len(a) < 4 * k or len(b) < 4 * k:
         return None
     for _ in range(tries):
-        i = rng.randrange(k * 2, len(a) - k * 2)
+        if rng.random() < hotspot_share:
+            i = min(len(a) - k * 2 - 1, max(k * 2, int(rng.choice(HOTSPOTS) * len(a))))
+        else:
+            i = rng.randrange(k * 2, len(a) - k * 2)
         kmer = a[i:i + k]
         guess = int(i * len(b) / len(a))
         lo, hi = max(0, guess - window), min(len(b) - k, guess + window)
@@ -137,7 +148,7 @@ def chimera(rng, a, b, k=12, window=40, tries=10):
     return None
 
 
-def make_chimeras(rng, n_reads, read_counts, templates, mean_copies):
+def make_chimeras(rng, n_reads, read_counts, templates, mean_copies, hotspot_share=0.0):
     """About n_reads chimeric reads of a sample -> [dict(insert, forward, reverse, parents, breakpoint, reads)];
     read_counts: {template id: its reads in the sample}; templates: {id: dict(insert, forward, reverse, species)}."""
     out = []
@@ -153,7 +164,7 @@ def make_chimeras(rng, n_reads, read_counts, templates, mean_copies):
         if a["species"] == b["species"]:
             failures += 1
             continue
-        joined = chimera(rng, a["insert"], b["insert"])
+        joined = chimera(rng, a["insert"], b["insert"], hotspot_share=hotspot_share)
         if joined is None:
             failures += 1
             continue
