@@ -203,7 +203,7 @@ my $extendedLogs     = 1; #write chimeric OTUs, exact blast/RDP hits to extra di
 my $keepTmpFiles     = 0; #more of a debugging option
 my $checkForUpdates  = 1; #check online if a new lotus version is avaialble
 my $maxReadOverlap   = 250;          #flash parameter
-my $mergePreCluster  = 0;  #merge reads in sdm already (derep, demulti, cleaned reads)?
+my $mergePreCluster;       #merge reads in sdm already (derep, demulti, cleaned reads)? undef: by the clusterer (resolve_merge_pre_cluster)
 my $takeNonMerge     = 1; #also use single end that don't merge
 my $maxHitOnly       = 0;
 my $greengAnno       = 0;            #if 1, annotate OTUs to best greengenes hit
@@ -4077,6 +4077,7 @@ sub prepLtsOptions{
 	readPaths($lotusCfg,$defDBset);
 	mac_mode_tools() if $macModeOn;
 	setClusterAlgo();
+	resolve_merge_pre_cluster();
 	validate_reference_databases();
 	validate_option_combinations();
 	dependency_report();
@@ -4213,7 +4214,7 @@ my @workflow_options = (
   ['-intargetDB <file>', 'Keep OTUs with good matches to this FASTA database, useful for known true-positive marker sequences not represented in the taxonomy DB.'],
   ['-tolerateCorruptFq <0|1>', '(1) continue reading FASTQ files even if single records are incomplete. (0) abort on corrupt FASTQ input. Default: 0.'],
   ['-useVsearch <0|1>', '(1) use VSEARCH for internal tasks such as remapping and chimera checks. (0) use USEARCH where configured. This is independent of -CL and -taxAligner. Default: VSEARCH if configured, otherwise USEARCH.'],
-  ['-mergePreClusterReads <0|1>', '(1) merge paired reads before OTU/ASV/zOTU clustering. (0) cluster first and merge reads later to improve representative sequences. Pre-clustering merge is experimental and may reduce valid read pairs. Default: 0.'],
+  ['-mergePreClusterReads <0|1>', '(1) merge paired reads before OTU/ASV/zOTU clustering, so OTUs are clustered over the whole amplicon; pairs that do not merge are clustered unmerged (VSEARCH, CD-HIT, swarm; UPARSE with USEARCH >= 9 adds them as their own OTUs unless read 1 matches a merged OTU; DADA2 leaves them out). (0) cluster read 1 and merge the pairs later, for the representative sequences. Default: 1 for VSEARCH and UPARSE (USEARCH >= 9, VSEARCH available) clustering of paired Illumina reads (-p miSeq, hiSeq, AVITI), else 0.'],
   ['-minReadMergeBP <int>', 'Minimum overlap (bp, at least 8) between R1 and R2 for SDM to merge a read pair, in pre-clustering merges and seed extension. Passed to SDM only when not 12, then overriding MergeMinOverlap in the SDM options file. Requires SDM >= 3.67. Default: 12.']
 );
 
@@ -6741,6 +6742,110 @@ sub validate_runtime_path_safety {
     }
 }
 
+# -mergePreClusterReads when neither the user nor a profile set it: on for VSEARCH and UPARSE clustering of paired
+# Illumina reads, so OTUs are 97% clusters over the whole amplicon rather than over read 1's first bases
+# (benchmarks/README.md: F1 up by 0.01 to 0.04 on simulated gut, mixed and soil communities). Both also cluster the
+# pairs that do not merge (long amplicons): VSEARCH with the merged ones, UPARSE through uparse_add_unmerged, which needs
+# USEARCH >= 9 (its -uparseout format) and VSEARCH. DADA2 drops them, and single-end and long reads have no pairs.
+sub resolve_merge_pre_cluster {
+    return if defined $mergePreCluster;
+    my $clusterer = $ClusterPipe == 8 || ($ClusterPipe == 1 && $usearchVer >= 9 && -f $VSBinOri);
+    $mergePreCluster = ($clusterer && $platform =~ /^(?:miseq|hiseq|aviti)$/ && !$sdmRetainQuals) ? 1 : 0;
+}
+
+# UPARSE on merged pairs (-mergePreClusterReads 1) clusters derep.merg.fas alone: cluster_otus needs one input sorted by
+# size and counts terminal gaps, so read 1 of a pair that did not merge would not join its own merged OTU. Here the
+# read-1 dereplicates of the pairs that did not merge ($unmerged) are searched against the OTUs with VSEARCH, which does
+# not count terminal gaps: a hit at -id joins that OTU; the rest are clustered by UPARSE on their own (one length), with
+# the merged OTUs cut to that length as chimera parents only, and added as OTUs. Both go into the -uparseout map ($map)
+# that seed extension reads.
+sub uparse_add_unmerged {
+    my ($unmerged, $otus, $map, $uparseOptions) = @_;
+    return unless -s $unmerged;
+    if ( $usearchVer < 9 || !-f $VSBinOri ) {
+        printL "The read pairs that did not merge are left out of the UPARSE ${OTU_prefix}s (they need USEARCH >= 9 and VSEARCH).\n", "w";
+        return;
+    }
+    my ( $hits, $rest, $restSorted ) = map { "$lotus_tempDir/unmerged.$_" } qw(uc rest.fas rest.sorted.fas);
+    my ( $restOtus, $restMap ) = map { "$lotus_tempDir/unmerged.$_" } qw(otus.fa up);
+    unlink $hits, $rest, $restSorted, $restOtus, $restMap;
+    if ( -s $otus ) {
+        systemL("$VSBinOri --usearch_global $unmerged --db $otus --id $id_OTU --strand both --maxaccepts 8 --maxrejects 200 "
+            . "--maxhits 1 --top_hits_only --uc $hits --notmatched $rest --qmask none --dbmask none --threads $uthreads;") == 0
+            or printL "VSEARCH search of the read pairs that did not merge failed\n", 1;
+    } else {
+        copy( $unmerged, $rest ) or printL "Cannot copy $unmerged: $!\n", 1;
+    }
+    my ( $queries, $joined, $new ) = ( cntFastaEntrs($unmerged), 0, 0 );
+    open my $out, ">>", $map or printL "Cannot append to $map: $!\n", 1;
+    if ( -s $hits ) {
+        open my $in, "<", $hits or printL "Cannot read $hits: $!\n", 1;
+        while ( my $line = <$in> ) {
+            chomp $line;
+            my @f = split /\t/, $line;
+            next unless @f >= 10 && $f[0] eq 'H';
+            ( my $target = $f[9] ) =~ s/;?$/;/;    # the OTU's label as -uparseout writes it: "top=<label>;(<id>%);"
+            print {$out} "$f[8]\tmatch\tdqt=0;top=$target($f[3]%);\n";
+            $joined++;
+        }
+        close $in;
+    }
+    if ( -s $rest ) {
+        # UPARSE's chimera check needs the parents: the merged OTUs, cut to read 1's length, go in as candidates
+        # (lotus3parentN) and are left out of what comes back; a label of theirs in another line becomes their OTU's.
+        my @restRecords = fasta_records($rest);
+        my $length = 0;
+        for (@restRecords) { $length = length $_->[1] if length $_->[1] > $length }
+        my ( %parentOf, $nParents );
+        my $restIn = "$lotus_tempDir/unmerged.rest.parents.fas";
+        open my $cand, ">", $restIn or printL "Cannot write $restIn: $!\n", 1;
+        print {$cand} ">$_->[0]\n$_->[1]\n" for @restRecords;
+        for my $otu ( -s $otus ? fasta_records($otus) : () ) {
+            next unless $otu->[0] =~ /;size=(\d+)/;
+            my $label = "lotus3parent" . ( ++$nParents ) . ";size=$1;";
+            ( $parentOf{$label} = $otu->[0] ) =~ s/;?$/;/;
+            print {$cand} ">$label\n" . substr( $otu->[1], 0, $length ) . "\n";
+        }
+        close $cand or printL "Cannot write $restIn: $!\n", 1;
+        systemL("$VSBinOri --sortbysize $restIn --output $restSorted --minsize 1 --quiet;") == 0
+            or printL "VSEARCH sorting of the read pairs that did not merge failed\n", 1;
+        systemL("$usBin -cluster_otus $restSorted -otus $restOtus $uparseOptions -log $logDir/UPARSE_unmerged.log -uparseout $restMap;") == 0
+            or printL "UPARSE clustering of the read pairs that did not merge failed\n", 1;
+        my @newOtus = grep { $_->[0] !~ /^lotus3parent\d+;/ } ( -s $restOtus ? fasta_records($restOtus) : () );
+        if (@newOtus) {
+            open my $add, ">>", $otus or printL "Cannot append to $otus: $!\n", 1;
+            print {$add} ">$_->[0]\n$_->[1]\n" for @newOtus;
+            close $add or printL "Cannot write $otus: $!\n", 1;
+            $new = scalar @newOtus;
+        }
+        if ( -s $restMap ) {
+            open my $in, "<", $restMap or printL "Cannot read $restMap: $!\n", 1;
+            while ( my $line = <$in> ) {
+                next if $line =~ /^lotus3parent\d+;/;
+                $line =~ s{(lotus3parent\d+;size=\d+;)}{$parentOf{$1} // $1}ge;
+                print {$out} $line;
+            }
+            close $in;
+        }
+    }
+    close $out or printL "Cannot write $map: $!\n", 1;
+    printL "Read pairs that did not merge: $queries read-1 sequences, $joined joined a merged ${OTU_prefix}, $new new ${OTU_prefix}s.\n", 0;
+}
+
+# A FASTA file's records in order -> ([label, sequence], ...)
+sub fasta_records {
+    my ($file) = @_;
+    my @records;
+    open my $in, "<", $file or printL "Cannot read $file: $!\n", 1;
+    while ( my $line = <$in> ) {
+        $line =~ s/\r?\n$//;
+        if ( $line =~ /^>(.*)/ ) { push @records, [ $1, "" ] }
+        elsif (@records) { $records[-1][1] .= $line }
+    }
+    close $in;
+    return @records;
+}
+
 sub _set_profile_default {
     my ($value_ref, $value, @option_names) = @_;
     return if _option_was_provided(@option_names);
@@ -7918,6 +8023,7 @@ sub buildOTUs($) {
 	}
     my $OTUfastaTmp = $outfile;                 #"$lotus_tempDir/uparse.fa";
 	my $entrMessage=""; my $exitMsg="Finished";
+	my $uparseOptions = ""; #UPARSE's options beside its input, outputs and log (for uparse_add_unmerged)
 	if ( $ClusterPipe == 1 ) { #UPARSE clustering
 		my $maxhot  = 62;
 		my $maxdrop = 12;
@@ -7950,7 +8056,6 @@ sub buildOTUs($) {
 			}
 		}
 		if ( $usearchVer >= 8 ) {
-			$xtraOptions .= " -uparseout $finalClustMap ";    #-sizeout sizein
 			$outputLab = "-fastaout";
 		}
 		if ( $usearchVer >= 8 && $usearchVer < 9 ) {       #8 specific commands
@@ -7961,9 +8066,10 @@ sub buildOTUs($) {
 		}
 		$entrMessage = "UPARSE ${OTU_prefix} clustering\nCluster at ". 100 * $id_OTU . "%";
 		#"\n =========================================================================\n UPARSE core routine\n Cluster at ". 100 * $id_OTU. "%\n=========================================================================\n",0);
-		
 
-		$cmd = "$usBin -cluster_otus $derepl -otus $OTUfastaTmp $idLabel $id_OTUup -minsize 1 -log $logDir/UPARSE.log $xtraOptions;";  
+		$uparseOptions = "$idLabel $id_OTUup -minsize 1 $xtraOptions";
+		my $uparseMap = $usearchVer >= 8 ? " -uparseout $finalClustMap " : "";
+		$cmd = "$usBin -cluster_otus $derepl -otus $OTUfastaTmp $uparseOptions -log $logDir/UPARSE.log $uparseMap;";
 		$citations .= "UPARSE v$usearchVer ${OTU_prefix} clustering: Edgar RC. 2013. UPARSE: highly accurate OTU sequences from microbial amplicon reads. Nat Methods.\n";
 		#die $cmd."\n";
 	}
@@ -8051,7 +8157,10 @@ sub buildOTUs($) {
         if ( systemL($cmd) != 0 ) {
             printL( "Failed core ${OTU_prefix} clustering command:\n$cmd\n", 1 );
         }
-		
+		if ( $ClusterPipe == 1 && $mergePreCluster && $takeNonMerge ) {
+			uparse_add_unmerged("$lotus_tempDir/derep.fas", $OTUfastaTmp, $finalClustMap, $uparseOptions);
+		}
+
 		#post cluster parsing
 		my $d2rep;
 		if ( $ClusterPipe == 7 ) {

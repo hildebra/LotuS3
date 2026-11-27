@@ -212,6 +212,54 @@ Runs with `-CL vsearch`, swarm or CD-HIT whose chimera check ran in VSEARCH were
 
 The fit was for 97% OTUs (UPARSE, VSEARCH: lotus3's defaults). Swarm, UNOISE3 and DADA2 weren't studied.
 
+### What else costs F1 (November 2026)
+
+Ablations of real lotus3 runs (`-CL vsearch`, `-derepMin auto`, no LULU, no reference chimera check), F1:
+
+| dataset | default | `-mergePreClusterReads 1` | `-chim_skew 16` | no chimera check |
+| --- | --- | --- | --- | --- |
+| gut, 100,000 reads a sample | 0.860 | 0.871 | 0.851 | 0.564 |
+| gut, 25,000 | 0.872 | 0.892 | 0.866 | 0.625 |
+| mid, 25,000 | 0.907 | 0.924 | 0.902 | 0.665 |
+| soil, 10,000 | 0.803 | 0.843 | 0.801 | 0.790 |
+| soil, 50,000 | 0.857 | 0.896 | 0.860 | 0.820 |
+
+- Abundant OTUs were lost after seeding, not before: every missed truth OTU with 10 reads or more was a seed. lotus3
+  clustered read 1's first 200 bases (sdm's `TruncateSequenceLength`), while an OTU is a 97% cluster over the whole
+  amplicon. Over 200 bases, species merge and single OTUs split. Clustering the merged pairs fixes most of it.
+  - Near-duplicate false OTUs in soil fall from 69 to 17.
+  - Recall of truth OTUs with 2-9 reads rises from 0.75 to 0.83.
+  - 4-7% more reads are kept, and the error level halves (merging corrects the overlap).
+  - Fungi and protists, whose 550-630 bp inserts don't merge, keep their recall.
+  - lotus3 now merges by default for VSEARCH and UPARSE (USEARCH >= 9) with paired Illumina reads.
+  - UPARSE, merged pairs alone, loses every taxon whose pairs don't merge: soil's fungi and protists fall from recall
+    0.5-1 to 0. Its unmerged pairs can't simply go in with the merged ones: `cluster_otus` needs one input sorted by
+    size, and it counts terminal gaps as differences, so a 200-base read 1 and its own merged pair would make two OTUs.
+    lotus3 therefore handles them apart (`uparse_add_unmerged`). VSEARCH searches each unmerged read 1 against the
+    merged OTUs, ignoring terminal gaps; a hit joins its OTU. A second UPARSE run clusters the rest into OTUs of
+    their own, with the merged OTUs, cut to read 1's length, as chimera parents only. Without those parents, gut and
+    mid gained 4-8 new OTUs that were mostly chimeras. F1 with usearch 12:
+
+    | dataset | unmerged (old default) | merged only | merged + unmerged pairs (new default) |
+    | --- | --- | --- | --- |
+    | gut, 100,000 | 0.835 | 0.867 | 0.866 |
+    | gut, 25,000 | 0.849 | 0.872 | 0.872 |
+    | mid, 25,000 | 0.882 | 0.919 | 0.919 |
+    | soil, 10,000 | 0.787 | 0.802 | 0.811 |
+    | soil, 50,000 | 0.844 | 0.863 | 0.870 |
+
+    Soil's eukaryotes keep their unmerged recall (fungi 2 of 4 and 4 of 4, protists 5 of 8 and 10 of 12). Of gut's
+    1,190 unmerged read 1s at 25,000 reads a sample, 1,186 joined a merged OTU and none made a new one. In soil 45-51
+    new OTUs came from them.
+- The de novo chimera check is essential (gut: F1 0.56 without it). A stricter skew (`-chim_skew 16`) keeps a few
+  more real OTUs but lets more chimeras through.
+- Contaminants and cross-talk are most of gut's remaining false OTUs (43 of 51). They sit in more samples at a lower,
+  more even abundance than true OTUs, but too close to rare true taxa for an abundance or prevalence cutoff. The best
+  cutoff helped gut at 100,000 reads by 0.017 and cost mid and soil more. Removing them needs negative controls.
+- Soil's recall is bounded by its data: 365 of its 2,030 truth OTUs have one read at 10,000 reads a sample.
+- The soil scenario has few eukaryotes (12 truth OTUs at 10,000 reads): 515F/926R amplifies little 18S in silico.
+  Protists and fungi need a scenario of their own (18S or ITS primers).
+
 ## Tests
 
 ```bash

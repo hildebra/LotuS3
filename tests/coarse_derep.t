@@ -161,7 +161,10 @@ sub inputs {
     my $options = write_text("$t->{root}/options.txt", "minSeqLength\t100\nmaxSeqLength\t2000\nminAvgQuality\t0\n"
         . "RejectSeqWithoutFwdPrim\tF\nRejectSeqWithoutRevPrim\tF\nTrimWindowThreshhold\t0\nmaxHomonucleotide\t100\n");
     $t->options("derepStoreQuals\t1\n") if $o{retain} // 1;
-    return ['-p', 'miSeq', '-CL', 'vsearch', '-s', $options, '-derepMin', '1', '-sdmThreads', '1'];
+    # the read-1 dereplication and HQ hand-off these cases test: merging only at seed extension (VSEARCH's default
+    # since lotus3 merges pairs before clustering is -mergePreClusterReads 1; test_merged_default_keeps_unmerged_pairs)
+    return ['-p', 'miSeq', '-CL', 'vsearch', '-s', $options, '-derepMin', '1', '-sdmThreads', '1',
+            '-mergePreClusterReads', $o{merge} // '0'];
 }
 
 sub check_handoff {
@@ -411,6 +414,19 @@ handoff test_default_hq_path_still_counts_without_coarse_flags => sub {
     $t->metadata(retained => 0);
 };
 
+handoff test_merged_default_keeps_unmerged_pairs => sub {
+    my $t = shift;
+    # VSEARCH with paired reads merges pairs before clustering by default; these pairs do not overlap, so their read-1
+    # dereplicates are clustered with the (empty) merged ones and every read still reaches the OTU table
+    my $extra = $t->inputs(1, retain => 0);
+    splice @$extra, -2;    # no -mergePreClusterReads: the default
+    my $result = $t->run_lotus(extra => $extra);
+    $t->check_counts({ s1 => 4, s2 => 3 });
+    contains($t->sdm_commands->[0], '-merge_pairs_derep 1');
+    contains($t->cmds, '--cluster_size ' . "$t->{out}/tmpFiles//derep.merg.fas");
+    contains($result->{output}, 'Precluster read merging Yes');
+};
+
 handoff test_options_file_retention_selects_variant_reader_at_100_percent => sub {
     my $t = shift;
     my $extra = $t->inputs(1);
@@ -650,9 +666,6 @@ handoff test_storage_only_matches_ordinary_outputs_qualities_and_seed_command =>
     my $wrapper = "$t->{tools}/sdm";
     chmod 0755, write_text($wrapper, $SNAPSHOT_WRAPPER) or die "chmod $wrapper: $!\n";
     write_text($t->{cfg}, replace_all(read_text($t->{cfg}), $SDM, $wrapper));
-    my $clusterer = "$t->{tools}/vsearch";
-    write_text($clusterer, replace_once(read_text($clusterer), q{unless basename($query) eq 'derep.fas';},
-        q{unless grep { basename($query) eq $_ } qw(derep.fas derep.merg.fas);}));
     my $snapshot = "$t->{root}/preprocessing.json";
     my $seed_call = "$t->{root}/seed_call.json";
     @{ $t->{env} }{qw(COARSE_TEST_REAL_SDM COARSE_TEST_SNAPSHOT COARSE_TEST_SEED_CALL)} = ($SDM, $snapshot, $seed_call);
