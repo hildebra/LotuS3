@@ -130,7 +130,8 @@ The README is intentionally short. Detailed documentation is split across the [`
 - [`docs/ont.md`](docs/ont.md) - ONT amplicons with Savont ASVs and optional Barbell demultiplexing;
 - [`docs/troubleshooting.md`](docs/troubleshooting.md) - installation, self-test and runtime troubleshooting;
 - [`docs/citations.md`](docs/citations.md) - LotuS3, third-party software and database citations;
-- [`tests/README.md`](tests/README.md) - running the developer regression tests (`prove tests/`).
+- [`tests/README.md`](tests/README.md) - running the developer regression tests (`prove tests/`);
+- [`benchmarks/README.md`](benchmarks/README.md) - simulation benchmark of OTU detection (F1) in gut and soil scenarios, as SLURM jobs.
 
 ## Updating LotuS3
 

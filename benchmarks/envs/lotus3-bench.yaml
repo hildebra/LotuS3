@@ -1,0 +1,11 @@
+# The benchmark's own tools (download.py's item env): ART for the reads, vsearch for the truth and the scores, pigz.
+# lotus3 itself and the tools it runs come from its own installation ([lotus3] binary and config in bench.conf).
+name: lotus3-bench
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python>=3.8
+  - art=2016.06.05
+  - vsearch>=2.28
+  - pigz

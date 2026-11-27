@@ -62,7 +62,7 @@ elsif ($name eq 'savont') {
 }
 elsif ($name eq 'vsearch' && has('--cluster_size')) {
     my $query = arg('--cluster_size');
-    die "unexpected clustering input $query\n" unless basename($query) eq 'derep.fas';
+    die "unexpected clustering input $query\n" unless basename($query) =~ /^derep(?:\.merg)?\.fas$/;
     spew(arg('--consout'), ">OTU0\n$ENV{ONT_TEST_CONSENSUS}\n");
     spew(arg('--uc'), join '', map { my $n = length $_->[1]; "H\t0\t$n\t99.9\t+\t0\t0\t${n}M\t$_->[0]\tOTU0\n" } fasta(slurp($query)));
 }

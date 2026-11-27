@@ -332,7 +332,9 @@ case test_other_clusterers_keep_sdm_dereplication => sub {
     for my $platform (qw(ONT miSeq)) {
         subtest "platform=$platform" => sub {
             $t->{out} = "$t->{root}/output_$platform";
-            $t->run_lotus(extra => ['-p', $platform, '-CL', 'vsearch', '-derepMin', '0', '-s', "$ROOT/configs/sdm_ONT_LSSU.txt"]);
+            # derep.fas itself: read-1 dereplication (miSeq with VSEARCH would merge pairs first by default)
+            $t->run_lotus(extra => ['-p', $platform, '-CL', 'vsearch', '-derepMin', '0', '-s', "$ROOT/configs/sdm_ONT_LSSU.txt",
+                                    '-mergePreClusterReads', '0']);
             my $state = $t->check_counts;
             isnt($state->{dereplication}, 0, 'SDM dereplication kept');
             my $derep = read_text("$t->{out}/tmpFiles/derep.fas");

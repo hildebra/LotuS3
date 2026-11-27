@@ -45,7 +45,40 @@ if (grep { $args[0] eq $_ } qw(-uchime3_denovo -uchime2_denovo -uchime_denovo)) 
     quit('Not sorted by size') if "@s" ne join ' ', sort { $b <=> $a } @s;
     spew(arg('-nonchimeras'), @recs); spew(arg('-chimeras')); spew(arg('-log'));
 }
+elsif ($args[0] eq '-cluster_otus') {    # every input sequence its own OTU, as -uparseout reports centroids
+    my @recs = records($args[1]); my @s = map { size($_->[0]) } @recs;
+    quit('Not sorted by size') if "@s" ne join ' ', sort { $b <=> $a } @s;
+    spew(arg('-otus'), @recs); spew(arg('-log'));
+    open my $up, '>', arg('-uparseout') or die; print {$up} map { "$recs[$_][0]\totu" . ($_ + 1) . "\t*\n" } 0 .. $#recs; close $up;
+}
 else { quit("Unexpected usearch call: @args") }
+PERL
+
+# VSEARCH stand-in for uparse_add_unmerged: --usearch_global hits an OTU the query is a prefix of (read 1 of its merged
+# pair), --sortbysize sorts by ;size=.
+my $VSEARCH_STANDIN = <<'PERL';
+#!/usr/bin/env perl
+use strict; use warnings;
+my @args = @ARGV;
+open my $log, '>>', $ENV{TEST_VSEARCH_CALLS} or die "$ENV{TEST_VSEARCH_CALLS}: $!\n"; print {$log} "@args\n"; close $log;
+sub arg { my ($flag) = @_; for my $i (0 .. $#args - 1) { return $args[$i+1] if $args[$i] eq $flag } die "missing $flag\n" }
+sub records { open my $fh, '<', $_[0] or die "$_[0]: $!\n"; local $/; my (undef, @p) = split />/, <$fh> // '', -1;
+    return map { my @l = split /\n/; [$l[0], join '', @l[1 .. $#l]] } @p }
+sub size { return $_[0] =~ /;size=(\d+)/ ? $1 : 0 }
+sub spew { my ($path, @recs) = @_; open my $out, '>', $path or die "$path: $!\n"; print {$out} map { ">$_->[0]\n$_->[1]\n" } @recs; close $out }
+if ($args[0] eq '--usearch_global') {
+    my @db = records(arg('--db')); my @missed;
+    open my $uc, '>', arg('--uc') or die;
+    for my $q (records($args[1])) {
+        my ($t) = grep { index($_->[1], $q->[1]) == 0 } @db;
+        my $n = length $q->[1];
+        if ($t) { print {$uc} "H\t0\t$n\t100.0\t+\t0\t0\t${n}M\t$q->[0]\t$t->[0]\n" }
+        else { print {$uc} "N\t*\t*\t*\t*\t*\t*\t*\t$q->[0]\t*\n"; push @missed, $q }
+    }
+    close $uc; spew(arg('--notmatched'), @missed);
+}
+elsif ($args[0] eq '--sortbysize') { spew(arg('--output'), sort { size($b->[0]) <=> size($a->[0]) } records($args[1])) }
+else { die "Unexpected vsearch call: @args\n" }
 PERL
 
 
@@ -321,6 +354,61 @@ case test_swarm_version_sets_citation => sub {
     }
 };
 
+case test_derepmin_auto_needs_sdm_3_68 => sub {
+    my $t = shift;
+    # an sdm reporting $TEST_SDM_VERSION; the run stops after option handling (probe)
+    write_text("$t->{tools}/sdm", "#!/usr/bin/env perl\nprint \"sdm \$ENV{TEST_SDM_VERSION} beta\\n\";\n");
+    chmod 0755, "$t->{tools}/sdm";
+    write_text($t->{cfg}, read_text($t->{cfg}) =~ s/^sdm .*$/sdm $t->{tools}\/sdm/mr);
+    my $body = 'prepLtsOptions(); print "DEREP=[$dereplicate_minsize]\n";';
+    my @miseq = ('-p', 'miSeq', '-CL', 'vsearch');
+    for my $c (['3.68', [], 'auto', 0], ['3.67', [], '8:1,4:2,3:3', 1], ['3.68', ['-derepMin', '4:1,2:2'], '4:1,2:2', 0],
+               ['3.67', ['-derepMin', '2'], '2', 0]) {
+        my ($version, $extra, $want, $warned) = @$c;
+        subtest "sdm $version -derepMin " . (@$extra ? $extra->[1] : 'default') => sub {
+            $t->{env}{TEST_SDM_VERSION} = $version;
+            my $output = $t->probe($body, extra => [@miseq, @$extra])->{output};
+            contains($output, "DEREP=[$want]\n");
+            if ($warned) { contains($output, 'predates -derepMin auto') } else { lacks($output, 'predates -derepMin auto') }
+        };
+    }
+    subtest 'explicit auto with sdm 3.67 stops' => sub {
+        $t->{env}{TEST_SDM_VERSION} = '3.67';
+        contains($t->probe($body, extra => [@miseq, '-derepMin', 'auto'], ok => 0)->{output},
+                 '-derepMin auto requires SDM >= 3.68');
+    };
+    subtest 'invalid rule stops' => sub {
+        $t->{env}{TEST_SDM_VERSION} = '3.68';
+        contains($t->probe($body, extra => [@miseq, '-derepMin', 'automatic'], ok => 0)->{output},
+                 "-derepMin has invalid syntax 'automatic'");
+    };
+    subtest 'ONT keeps every read' => sub {
+        $t->{env}{TEST_SDM_VERSION} = '3.67';
+        contains($t->probe($body)->{output}, "DEREP=[0]\n");
+    };
+};
+
+case test_merge_pre_cluster_default_by_clusterer => sub {
+    my $t = shift;
+    $t->fake_usearch;
+    append_text($t->{cfg}, "usearch $t->{env}{TEST_USEARCH}\n");
+    my $body = 'prepLtsOptions(); print "MERGE=[$mergePreCluster]\n";';
+    # (options, USEARCH banner, expected): on for VSEARCH and UPARSE (USEARCH >= 9: its unmerged pairs become OTUs of
+    # their own) with paired Illumina reads; off for UPARSE with USEARCH 8, ONT, and wherever the user or a profile set it
+    my $v11 = 'usearch v11.0.667_i86linux32';
+    for my $c ([['-p', 'miSeq', '-CL', 'vsearch'], $v11, 1], [['-p', 'aviti', '-CL', 'vsearch'], $v11, 1],
+               [['-p', 'miSeq', '-CL', 'vsearch', '-mergePreClusterReads', '0'], $v11, 0],
+               [['-p', 'miSeq', '-CL', 'uparse'], $v11, 1], [['-p', 'miSeq', '-CL', 'uparse'], 'usearch v8.1.1861_i86linux32', 0],
+               [['-p', 'miSeq', '-CL', 'uparse', '-mergePreClusterReads', '0'], $v11, 0],
+               [['-p', 'miSeq', '-profile', '16S_otu', '-CL', 'vsearch', '-refDB', $t->{ref}], $v11, 1], [[], $v11, 0]) {
+        my ($extra, $banner, $want) = @$c;
+        $t->{env}{TEST_USEARCH_BANNER} = $banner;
+        subtest join(' ', @$extra, $banner =~ /v8/ ? '(usearch 8)' : ()) || 'ONT default' => sub {
+            contains($t->probe($body, extra => $extra)->{output}, "MERGE=[$want]\n");
+        };
+    }
+};
+
 case test_semantic_version_comparison => sub {
     my $t = shift;
     $t->probe('die "wrong version order" if version_at_least("0.9", "0.25") || version_at_least("3.9", "3.43") || !version_at_least("2.28.1", "2.28");');
@@ -554,26 +642,28 @@ case test_usearch_versions_parse_from_both_banner_styles => sub {
     }
 };
 
-case test_usearch_denovo_chimera_check_restores_plain_otu_ids => sub {
+case test_denovo_chimera_check_gets_sizes_and_restores_plain_otu_ids => sub {
     my $t = shift;
     $t->fake_usearch;
     my %seqs = (OTU_1 => 'ACGTACGTAA', OTU_2 => 'CCGGTTAACC', OTU_3 => 'TTTTGGGGCC');
     my $body = <<'PERL';
 $lotus_tempDir = "$outdir/tmp"; ensure_dir($lotus_tempDir); ensure_dir($logDir); ensure_dir($extendedLogD);
-$usBin = $ENV{TEST_USEARCH}; $VSBin = $usBin; $VSused = 0; $ClusterPipe = 8; $noChimChk = 0;
+$usBin = $ENV{TEST_USEARCH}; $VSBin = $usBin; $VSused = $ENV{TEST_VSUSED}; $ClusterPipe = 8; $noChimChk = 0;
 $useVsearch = $ENV{TEST_USE_VSEARCH}; $usearchVer = $ENV{TEST_USEARCH_MAJOR};
 chimera_denovo("$outdir/otus.fna", "$outdir/otu_matrix.txt");
 PERL
-    # (useVsearch, usearch major) -> expected USEARCH chimera command and extra options
-    for my $c (['0', '11', '-uchime3_denovo', []], ['-1', '12', '-uchime3_denovo', []],
-               ['-1', '9', '-uchime2_denovo', ['-abskew', '16']], ['-1', '8', '-uchime_denovo', ['-abskew', '2']]) {
-        my ($use_vsearch, $major, $command, $opts) = @$c;
-        subtest "useVsearch=$use_vsearch usearch=$major" => sub {
+    # (useVsearch, usearch major, VSEARCH used) -> expected chimera command and extra options; the stand-in, as
+    # VSEARCH or USEARCH, fails without ;size= labels sorted by size (unlabelled, VSEARCH finds no chimera)
+    for my $c (['0', '11', 0, '-uchime3_denovo', []], ['-1', '12', 0, '-uchime3_denovo', []],
+               ['-1', '9', 0, '-uchime2_denovo', ['-abskew', '16']], ['-1', '8', 0, '-uchime_denovo', ['-abskew', '2']],
+               ['1', '11', 1, '-uchime_denovo', ['-abskew', '2']]) {
+        my ($use_vsearch, $major, $vsused, $command, $opts) = @$c;
+        subtest "useVsearch=$use_vsearch usearch=$major VSEARCH=$vsused" => sub {
             -d $t->{out} or mkdir $t->{out} or die "$t->{out}: $!\n";
             write_text("$t->{out}/otus.fna", join '', map { ">$_\n$seqs{$_}\n" } sort keys %seqs);
             write_text("$t->{out}/otu_matrix.txt", "OTU\ts1\ts2\nOTU_1\t1\t2\nOTU_2\t10\t5\nOTU_3\t7\t0\n");
             unlink $t->{usearch_calls};
-            @{ $t->{env} }{qw(TEST_USE_VSEARCH TEST_USEARCH_MAJOR)} = ($use_vsearch, $major);
+            @{ $t->{env} }{qw(TEST_USE_VSEARCH TEST_USEARCH_MAJOR TEST_VSUSED)} = ($use_vsearch, $major, $vsused);
             $t->probe($body);
             my $text = read_text("$t->{out}/otus.fna");
             lacks($text, ';size=');
@@ -584,6 +674,48 @@ PERL
             is_deeply([map { $_->[0] } @calls], [$command], 'USEARCH commands');
             is($calls[0][1], "$t->{out}/otus.fna.srt", 'chimera check reads the sorted FASTA');
             ok(has_arg($calls[0], $_), "chimera option $_") for @$opts;
+        };
+    }
+};
+
+case test_uparse_adds_the_pairs_that_did_not_merge => sub {
+    my $t = shift;
+    $t->fake_usearch;
+    chmod 0755, write_text("$t->{tools}/vsearch_standin", $VSEARCH_STANDIN) or die "chmod: $!\n";
+    @{ $t->{env} }{qw(TEST_VSEARCH TEST_VSEARCH_CALLS)} = ("$t->{tools}/vsearch_standin", "$t->{root}/vsearch_calls.txt");
+    my $merged = 'ACGT' x 60;    # a merged OTU; U1 is its read 1, U2 and U3 belong to no OTU (long amplicons)
+    my %unmerged = (U1 => substr($merged, 0, 200), U2 => 'TTGCA' x 40, U3 => 'GGATC' x 40);
+    my $body = <<'PERL';
+$lotus_tempDir = "$outdir/tmp"; ensure_dir($lotus_tempDir); ensure_dir($logDir);
+$VSBinOri = $ENV{TEST_VSEARCH}; $usBin = $ENV{TEST_USEARCH}; $usearchVer = $ENV{TEST_USEARCH_MAJOR};
+$id_OTU = 0.97; $uthreads = 1;
+uparse_add_unmerged("$outdir/derep.fas", "$outdir/otus.fa", "$outdir/map.up", "-minsize 1");
+PERL
+    for my $major (12, 8) {
+        subtest "usearch $major" => sub {
+            -d $t->{out} or mkdir $t->{out} or die "$t->{out}: $!\n";
+            write_text("$t->{out}/otus.fa", ">M1;size=10;\n$merged\n");
+            write_text("$t->{out}/map.up", "M1;size=10;\totu1\t*\n");
+            # read-1 dereplicates as sdm writes them (here not sorted, so the sorting is tested too)
+            write_text("$t->{out}/derep.fas", ">U1;size=5;\n$unmerged{U1}\n>U2;size=3;\n$unmerged{U2}\n>U3;size=4;\n$unmerged{U3}\n");
+            unlink $t->{usearch_calls};
+            $t->{env}{TEST_USEARCH_MAJOR} = $major;
+            my $output = $t->probe($body)->{output};
+            my $map = read_text("$t->{out}/map.up");
+            my @otus = map { (split /\n/)[0] } grep { length } split />/, read_text("$t->{out}/otus.fa");
+            if ($major >= 9) {
+                # UPARSE got the merged OTU cut to read 1's length as a chimera parent, and it is not an OTU again
+                my @input = split /\n/, read_text("$t->{out}/tmp/unmerged.rest.sorted.fas");
+                is_deeply([@input[0, 1]], ['>lotus3parent1;size=10;', $unmerged{U1}], 'merged OTU as a parent candidate');
+                is($map, "M1;size=10;\totu1\t*\nU1;size=5;\tmatch\tdqt=0;top=M1;size=10;(100.0%);\n"
+                    . "U3;size=4;\totu2\t*\nU2;size=3;\totu3\t*\n", 'read 1 of a merged OTU joins it, the rest are new OTUs');
+                is_deeply(\@otus, ['M1;size=10;', 'U3;size=4;', 'U2;size=3;'], 'new OTUs appended');
+                contains($output, 'Read pairs that did not merge: 3 read-1 sequences, 1 joined a merged OTU, 2 new OTUs.');
+            } else {
+                is($map, "M1;size=10;\totu1\t*\n", 'map unchanged');
+                is_deeply(\@otus, ['M1;size=10;'], 'OTUs unchanged');
+                contains($output, 'left out of the UPARSE');
+            }
         };
     }
 };
