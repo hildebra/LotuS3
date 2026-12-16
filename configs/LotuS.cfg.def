@@ -25,8 +25,9 @@ cd-hit cd-hit-est
 #vsearch chimera checking, OTU clustering and mapping (bin/vsearch: static Linux x86-64 build of vsearch 2.32.0)
 vsearch bin/vsearch
 minimap2 minimap2
-#ONT ASV caller and raw-read demultiplexer; autoInstall.pl registers installed paths
+#ONT ASV callers and raw-read demultiplexer; autoInstall.pl registers installed paths
 savont savont
+nanoid nanoid
 barbell barbell
 
 

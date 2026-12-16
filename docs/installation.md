@@ -36,16 +36,16 @@ Install LotuS3 with all possible dependencies (all databases, ITS, ONT related w
 Simply enter or "1" for yes, "0" for detailed configuration via question.
 ```
 
-Press **Enter** or enter **1** to select all dependencies supported by the installer: KSGP, SILVA, GreenGenes2, HITdb, PR2 and beeTax reference databases; ITS/UNITE and ITS chimera resources; UTAX databases; both BLAST and Lambda; Savont and Barbell; and the standard programs and R packages. This skips the individual package-selection questions. Any incompatible-R-version question still applies. System prerequisites such as Rscript and compilers must already be available; the installer checks them before any download (see [requirements](#requirements)).
+Press **Enter** or enter **1** to select all dependencies supported by the installer: KSGP, SILVA, GreenGenes2, HITdb, PR2 and beeTax reference databases; ITS/UNITE and ITS chimera resources; UTAX databases; both BLAST and Lambda; Savont, nanoID and Barbell; and the standard programs and R packages. This skips the individual package-selection questions. Any incompatible-R-version question still applies. System prerequisites such as Rscript and compilers must already be available; the installer checks them before any download (see [requirements](#requirements)).
 
 Enter **0** for detailed configuration. It asks about similarity-search programs, reference databases, ITS, UTAX, and then:
 
 ```text
--- ONT -- Install ONT tools (Savont and Barbell)?
+-- ONT -- Install ONT tools (Savont, nanoID and Barbell)?
 Simply enter or "1" for yes, "0" for no.
 ```
 
-Declining ONT skips Savont/Barbell installation and their build checks, and preserves their existing configuration entries. Minimap2 remains part of the core installation because it is also the default mapper for non-ONT workflows. Barbell is included whenever ONT tools are selected; its use during processing remains optional.
+Declining ONT skips Savont/nanoID/Barbell installation and their build checks, and preserves their existing configuration entries. Minimap2 remains part of the core installation because it is also the default mapper for non-ONT workflows. Barbell is included whenever ONT tools are selected; its use during processing remains optional.
 
 An existing installation first offers its refresh/link menu. Refreshing programs then uses the same all-dependencies or detailed choice; refreshing only databases asks only database questions. `--condaDBinstall` remains noninteractive and installs databases only. End-of-input aborts rather than accepting a default.
 
@@ -57,15 +57,17 @@ From this checkout, run:
 perl helpers/autoInstall.pl --ont-only
 ```
 
-This installs or locates minimap2, Savont and Barbell and writes their absolute executable paths to **`lOTUs.cfg`** in the installation root. Existing compatible executables configured there, in `bin/`, or on `PATH` are reused. Missing configuration entries are added, duplicate entries are collapsed, unrelated settings are retained, and the previous configuration is backed up as `lOTUs.cfg.bak` before the first change in that installer run. This mode does not repeat database or R-package installation.
+This installs or locates minimap2, Savont, nanoID and Barbell and writes their absolute executable paths to **`lOTUs.cfg`** in the installation root. Existing compatible executables configured there, in `bin/`, or on `PATH` are reused. Missing configuration entries are added, duplicate entries are collapsed, unrelated settings are retained, and the previous configuration is backed up as `lOTUs.cfg.bak` before the first change in that installer run. This mode does not repeat database or R-package installation.
 
-The explicit `--ont-only` mode installs all three ONT dependencies without asking the interactive configuration questions. SDM is the primary ONT preprocessing path. Barbell is included using a pinned prebuilt release where available; enable it at runtime with `-ontDemux barbell`. The earlier `--with-barbell` option is still accepted for compatibility, but the ONT tools choice governs installation in detailed mode.
+The explicit `--ont-only` mode installs all four ONT dependencies without asking the interactive configuration questions. SDM is the primary ONT preprocessing path. Barbell is included using a pinned prebuilt release where available; enable it at runtime with `-ontDemux barbell`. The earlier `--with-barbell` option is still accepted for compatibility, but the ONT tools choice governs installation in detailed mode.
 
-New downloads use pinned versions: Savont 0.7.0, Barbell 0.3.2, and minimap2 2.28. The installer verifies SHA-256 checksums, builds in temporary directories, and checks executable/version or command-interface compatibility before registering each tool. An installation failure preserves that tool's previous configuration entry; tools installed successfully earlier in the run remain installed.
+New downloads use pinned versions: Savont 0.7.0, nanoID 0.1, Barbell 0.3.2, and minimap2 2.28. The installer verifies SHA-256 checksums, builds in temporary directories, and checks executable/version or command-interface compatibility before registering each tool. An installation failure preserves that tool's previous configuration entry; tools installed successfully earlier in the run remain installed.
 
 If Savont is not already installed, the installer builds it from source when **Rust/Cargo 1.88 or newer** is available; this also needs C and C++ compilers and CMake. If Cargo or a suitable Rust compiler is unavailable, it instead downloads a pinned **Savont 0.7.0 Bioconda binary** for Linux x86-64/ARM64 or macOS Intel/Apple Silicon. The Perl helper `helpers/extract_conda_executable.pl` extracts the `.conda` package using **`Archive::Tar`, `IO::Uncompress::Unzip`, and the `zstd` command-line tool**. The Perl modules are distributed with Perl; `zstd` must be available on `PATH`. Neither Python nor Conda is required.
 
 The Bioconda fallback checks that the Perl extractor and `zstd` can run, verifies the package SHA-256, and tests `savont --version` and `savont asv --help`, including the options LotuS uses, before registering the executable. These binaries depend on system libraries and may not run on every host. If the download, extraction, or executable check fails, the installer **aborts and tells the user to install Rust >=1.88, Cargo, C/C++ compilers, and CMake to compile Savont**. It preserves the previous Savont configuration entry.
+
+nanoID is a Python package and goes into its own environment, `bin/nanoid_env`. The installer makes it with micromamba, mamba or conda when one is on `PATH` (Python 3.10–3.13, VSEARCH, pyabpoa and pip from conda-forge and bioconda), or else as a virtual environment of a `python3` 3.10–3.13. pip then installs the pinned nanoID release and its other Python dependencies from PyPI. The virtual-environment route compiles pyabpoa, for which PyPI has no prebuilt package, so it needs a C compiler and the Python development headers (for example `python3-dev` on Debian/Ubuntu); the installer uses it only when both are present. Without either route, or if the install fails, the installer warns and goes on: nanoID is needed only for `-CL nanoid`.
 
 Barbell uses an official binary on Linux x86-64, Linux ARM64, and Apple Silicon; other supported hosts build it with Cargo. Minimap2 uses its Linux x86-64 binary where applicable and is otherwise built with Make, a C compiler, and zlib development headers. Downloads and source builds require network access, and archive extraction needs `tar`, gzip, and bzip2 support. A downloaded binary that cannot execute on the host is rejected; a compatible tool supplied on `PATH` can then be used instead.
 
@@ -73,11 +75,12 @@ For manual installations, add the following entries to `lOTUs.cfg` (or your cust
 
 ```text
 savont /absolute/path/to/savont
+nanoid /absolute/path/to/nanoid
 barbell /absolute/path/to/barbell
 minimap2 /absolute/path/to/minimap2
 ```
 
-Barbell is needed at runtime only for `-ontDemux barbell`. See [ONT processing](ont.md) for commands and input formats. The ONT-only installer updates the installation-root `lOTUs.cfg`; it does not update custom `-c` configuration files.
+Barbell is needed at runtime only for `-ontDemux barbell`, and nanoID only for `-CL nanoid`. See [ONT processing](ont.md) for commands and input formats. The ONT-only installer updates the installation-root `lOTUs.cfg`; it does not update custom `-c` configuration files.
 
 ## Requirements
 
@@ -123,7 +126,7 @@ When `lotus3` runs on macOS it switches on its macOS mode (`-macMode auto`, the 
 ```text
 perl helpers/autoInstall.pl [options]
   (no option)        interactive installation; a rerun offers to refresh databases/programs
-  --ont-only         install or register only the ONT tools (minimap2, Savont, Barbell)
+  --ont-only         install or register only the ONT tools (minimap2, Savont, Barbell, nanoID)
   -condaDBinstall    non-interactive download of the standard database set (Bioconda installs)
   -downloadLmbdIdx   download prebuilt Lambda indices instead of building them
   -lambdaIndex       build Lambda indices for the installed databases

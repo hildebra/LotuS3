@@ -9,6 +9,7 @@ use Archive::Tar::Constant qw(HARDLINK SYMLINK);
 use Cwd qw(abs_path);
 use Digest::SHA qw(sha256_hex);
 use File::Basename qw(dirname);
+use File::Path qw(make_path);
 use File::Temp qw(tempdir);
 use FindBin;
 use IO::Compress::Bzip2 qw(bzip2 $Bzip2Error);
@@ -344,6 +345,138 @@ subtest 'test_bioconda_unsupported_platform_aborts' => sub { SKIP: {
     assert_bioconda_failure($t, $output);
     contains_ok($output, 'No pinned Savont Bioconda binary');
 } };
+
+# --- nanoID ---------------------------------------------------------------------
+
+# Stand-in nanoid entry point: its version and the condens flags the installer probes for.
+sub nanoid_program {
+    return perl_script(<<'PERL');
+if (grep { $_ eq '--version' } @ARGV) { print "nanoID 0.1\n"; exit 0 }
+print "--input_fastq --output_directory --threads --skip_cutadapt\n" if ($ARGV[0] // '') eq 'condens';
+PERL
+}
+
+# Serves a fixture nanoID release (its checksum patched into the installer copy) and
+# writes stand-ins for an environment tool: python3 (venv route) or micromamba (conda
+# route). Their "pip install" writes a nanoid entry point. Calls are logged.
+sub setup_nanoid_env {
+    my ($t, $tool, %opt) = @_;
+    my $release = "nanoid fixture release\n";
+    write_file("$t->{root}/nanoid-0.1.tar.gz", $opt{corrupt} ? "corrupt download\n" : $release);
+    write_file($t->{installer}, replaced(read_file($t->{installer}),
+        '962bf81e014d039845c4be6c98b486ef9b188363418f66ae5261651ba3d3a53c', sha256_hex($release)));
+    $t->{env}{NANOID_FIXTURE} = "$t->{root}/nanoid-0.1.tar.gz";
+    $t->{env}{NANOID_LOG} = "$t->{root}/nanoid.log";
+    $t->{env}{NANOID_PROGRAM} = write_executable("$t->{root}/nanoid_program", nanoid_program());
+    $t->tool(wget => perl_script(<<'PERL'));
+use File::Copy qw(copy);
+my ($i) = grep { $ARGV[$_] eq '-O' } 0 .. $#ARGV;
+die "wget: unexpected URL $ARGV[-1]\n"
+    unless $ARGV[-1] eq 'https://github.com/dietertourlousse/nanoID/releases/download/0.1/nanoid-0.1.tar.gz';
+copy($ENV{NANOID_FIXTURE}, $ARGV[$i + 1]) or die "wget: $!\n";
+PERL
+    my $python = write_executable("$t->{root}/python_standin", perl_script(<<'PERL'));
+use File::Basename qw(dirname); use File::Copy qw(copy); use File::Path qw(make_path);
+open my $log, '>>', $ENV{NANOID_LOG} or die "python: $!\n"; print {$log} "python @ARGV\n"; close $log;
+if (($ARGV[0] // '') eq '--version') { print "Python 3.12.3\n"; exit 0 }
+if ("@ARGV[0, 1]" eq '-m venv') {
+    make_path("$ARGV[2]/bin"); copy($0, "$ARGV[2]/bin/python") or die "venv: $!\n"; chmod 0755, "$ARGV[2]/bin/python"; exit 0;
+}
+if ("@ARGV[0 .. 2]" eq '-m pip install') {
+    die "pip: no release archive\n" unless -s $ARGV[-1];
+    my $exe = dirname($0) . '/nanoid';
+    copy($ENV{NANOID_PROGRAM}, $exe) or die "pip: $!\n"; chmod 0755, $exe; exit 0;
+}
+exit 1;
+PERL
+    $t->{env}{NANOID_PYTHON} = $python;
+    if ($tool eq 'python3') {
+        # pip compiles pyabpoa in a venv: a C compiler and the python3.12 headers.
+        $t->tool(python3 => read_file($python));
+        $t->tool(cc => "#!/bin/sh\nexit 0\n");
+        my $include = "$t->{root}/include/python3.12";
+        make_path($include); write_file("$include/Python.h", "/* fixture */\n");
+        $t->tool('python3-config' => perl_script(qq{print "-I$include -I$include\\n";\n}));
+    } else {
+        $t->tool($tool => perl_script(<<'PERL'));
+use File::Copy qw(copy); use File::Path qw(make_path);
+open my $log, '>>', $ENV{NANOID_LOG} or die "conda: $!\n"; print {$log} "conda @ARGV\n"; close $log;
+exit 1 if $ENV{NANOID_ENV_FAIL};
+my ($i) = grep { $ARGV[$_] eq '-p' } 0 .. $#ARGV;
+make_path("$ARGV[$i + 1]/bin");
+copy($ENV{NANOID_PYTHON}, "$ARGV[$i + 1]/bin/python") or die "conda: $!\n";
+chmod 0755, "$ARGV[$i + 1]/bin/python";
+PERL
+    }
+}
+
+subtest 'test_nanoid_conda_route_installs_pinned_release' => sub {
+    my $t = fixture();
+    $t->installed_tools; setup_nanoid_env($t, 'micromamba');
+    $t->run_installer;
+    my $exe = "$t->{install}/bin/nanoid_env/bin/nanoid";
+    is($t->config->{nanoid}, $exe, 'nanoid registered from its environment');
+    my $log = read_file("$t->{root}/nanoid.log");
+    contains_ok($log, "conda create -y -p $t->{install}/bin/nanoid_env --override-channels -c conda-forge -c bioconda python>=3.10,<3.14 vsearch pyabpoa pip");
+    like($log, qr{python -m pip install --no-input --disable-pip-version-check \S+/nanoid-0\.1\.tar\.gz}, 'pip installs the pinned release');
+    my $saved = read_file($t->{cfg});
+    $t->run_installer;
+    is(read_file($t->{cfg}), $saved, 'rerun keeps the installed nanoID');
+    is(scalar(() = read_file("$t->{root}/nanoid.log") =~ /^conda create/mg), 1, 'no second environment');
+};
+
+subtest 'test_nanoid_venv_route_without_conda' => sub {
+    my $t = fixture();
+    $t->installed_tools; setup_nanoid_env($t, 'python3');
+    $t->run_installer;
+    is($t->config->{nanoid}, "$t->{install}/bin/nanoid_env/bin/nanoid", 'nanoid registered');
+    contains_ok(read_file("$t->{root}/nanoid.log"), "python -m venv $t->{install}/bin/nanoid_env");
+};
+
+subtest 'test_nanoid_venv_route_needs_python_headers' => sub {
+    my $t = fixture();
+    $t->installed_tools; setup_nanoid_env($t, 'python3');
+    unlink "$t->{tools}/python3-config" or die "Cannot remove python3-config: $!\n";
+    my $output = $t->run_installer;
+    contains_ok($output, 'its development headers (e.g. the python3-dev package) and a C compiler');
+    lacks_ok($output, 'nanoid-0.1.tar.gz', 'nothing downloaded');
+    ok(!exists $t->config->{nanoid}, 'no nanoid entry');
+    ok(!-e "$t->{install}/bin/nanoid_env", 'no environment made');
+};
+
+subtest 'test_nanoid_existing_executable_is_registered' => sub {
+    my $t = fixture();
+    $t->installed_tools; $t->tool(nanoid => nanoid_program());
+    my $output = $t->run_installer;
+    is($t->config->{nanoid}, "$t->{tools}/nanoid", 'nanoid on PATH registered');
+    lacks_ok($output, 'nanoid-0.1.tar.gz', 'nothing downloaded');
+};
+
+subtest 'test_nanoid_without_python_or_conda_is_skipped' => sub {
+    my $t = fixture();
+    $t->installed_tools;
+    my $output = $t->run_installer;
+    contains_ok($output, 'nanoID was not installed: it needs micromamba, mamba or conda, or python3');
+    ok(!exists $t->config->{nanoid}, 'no nanoid entry');
+    is($t->config->{savont}, "$t->{tools}/savont", 'other ONT tools still registered');
+};
+
+subtest 'test_nanoid_failures_warn_and_keep_config' => sub {
+    for my $case (['environment', {}, 'Command failed'], ['checksum', { corrupt => 1 }, 'Checksum mismatch']) {
+        my ($name, $opt, $message) = @$case;
+        subtest $name => sub {
+            my $t = fixture();
+            $t->installed_tools; setup_nanoid_env($t, 'micromamba', %$opt);
+            $t->{env}{NANOID_ENV_FAIL} = 1 if $name eq 'environment';
+            write_file($t->{cfg}, read_file($t->{default}) . "nanoid previous-install\n");
+            my $output = $t->run_installer;
+            contains_ok($output, 'nanoID was not installed');
+            contains_ok($output, $message);
+            is($t->config->{nanoid}, 'previous-install', 'nanoid entry preserved');
+            ok(!-e "$t->{install}/bin/nanoid_env", 'no partial environment left');
+        };
+    }
+};
 
 # --- CondaExtraction ------------------------------------------------------------
 

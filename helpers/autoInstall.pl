@@ -74,6 +74,7 @@ my $withBarbell = 0; #accepted for compatibility; Barbell is included with ONT t
 my $showHelp = 0;
 my @pendingLambdaIndex; #databases waiting for lambda3, which a fresh install adds after the databases
 my %ontMacSkipWarned; #ONT programs already reported as skipped on macOS
+my $nanoidSkipWarned = 0; #nanoID reported as not installable
 
 # SHA-256 of every file the installer downloads, recorded from the upstream files on 2026-09-25.
 # getS2 refuses any URL that is neither listed here nor given an explicit checksum by its caller,
@@ -160,7 +161,7 @@ and registers them in lOTUs.cfg. Every download is checked against a pinned SHA-
 Usage: perl helpers/autoInstall.pl [options]
 
   (no option)        interactive installation; a rerun offers to refresh databases/programs
-  --ont-only         install or register only the ONT tools (minimap2, Savont, Barbell)
+  --ont-only         install or register only the ONT tools (minimap2, Savont, Barbell, nanoID)
   -condaDBinstall    non-interactive download of the standard database set (Bioconda installs)
   -downloadLmbdIdx   download prebuilt Lambda indices instead of building them
   -lambdaIndex       build Lambda indices for the installed databases
@@ -1628,6 +1629,8 @@ sub ont_tool_spec {
         savont => ['0.7.0', 'bluenote-1577/savont', 'a60141fd4d4e83cdcbc3601220dc41487f4cdf7bd81558c7125e876117ed756c'],
         barbell => ['0.3.2', 'rickbeeloo/barbell', '2f840c3fe625c62f3d91deadf721da54a8c7b57f8f12a7976cc8cbba273f0daf'],
         minimap2 => ['2.28', 'lh3/minimap2', '5ea6683b4184b5c49f6dbaef2bc5b66155e405888a0790d1b21fd3c93e474278'],
+        # Release asset nanoid-0.1.tar.gz (Python sdist), installed with pip.
+        nanoid => ['0.1', 'dietertourlousse/nanoID', '962bf81e014d039845c4be6c98b486ef9b188363418f66ae5261651ba3d3a53c'],
     );
     die "Unknown ONT program $name\n" unless exists $spec{$name};
     return @{$spec{$name}};
@@ -1701,10 +1704,12 @@ sub compatible_ont_program {
         return defined($v) && !version_is_newer('2.17', $v);
     }
     return 0 unless $version =~ /\b\Q$name\E\b/i;
-    my ($help, $help_status) = eval { capture_cmd($path, $name eq 'savont' ? 'asv' : 'kit', '--help') };
+    my %subcommand = (savont => 'asv', nanoid => 'condens', barbell => 'kit');
+    my ($help, $help_status) = eval { capture_cmd($path, $subcommand{$name}, '--help') };
     return 0 if $@ || !defined($help_status) || $help_status != 0;
     my @flags = $name eq 'savont'
         ? qw(--quality-value-cutoff --minimum-base-quality --chimera-allowable-errors --single-strand)
+        : $name eq 'nanoid' ? qw(--input_fastq --output_directory --threads --skip_cutadapt)
         : qw(--kit --input --output --maximize --threads);
     return 0 if grep { index($help, $_) < 0 } @flags;
     return 1;
@@ -1721,7 +1726,7 @@ sub find_ont_program {
         push @candidates, $configured if -f $configured;
         push @candidates, command_exists($configured);
     }
-    push @candidates, "$bdir/$name", command_exists($name);
+    push @candidates, ($name eq 'nanoid' ? nanoid_env_exe() : "$bdir/$name"), command_exists($name);
     my %seen;
     for my $candidate (@candidates) {
         next unless defined($candidate) && $candidate ne '';
@@ -1734,8 +1739,90 @@ sub find_ont_program {
 
 sub ont_programs_to_install {
     # Minimap2 is also the default mapper for non-ONT workflows.
-    my @names = ('minimap2', ($installONT ? ('savont', 'barbell') : ()));
-    return grep { !ont_skipped_on_mac($_) } @names;
+    my @names = ('minimap2', ($installONT ? ('savont', 'nanoid', 'barbell') : ()));
+    return grep { !ont_skipped_on_mac($_) && !nanoid_skipped($_) } @names;
+}
+
+# nanoID is a Python package. It goes into its own environment under bin/: made by
+# micromamba/mamba/conda (Python, vsearch and a prebuilt pyabpoa from conda-forge/
+# bioconda), or else by a Python 3.10-3.13 venv, where lotus3 supplies its own vsearch
+# at run time. PyPI has no pyabpoa wheels, so in a venv pip compiles it: that route
+# needs a C compiler and the Python headers.
+sub nanoid_env_dir { return File::Spec->canonpath("$bdir/nanoid_env") }
+sub nanoid_env_exe { return nanoid_env_dir() . "/bin/nanoid" }
+
+sub nanoid_install_route {
+    for my $tool (qw(micromamba mamba conda)) {
+        my $exe = command_exists($tool);
+        return ('conda', $exe) if $exe;
+    }
+    my $python = command_exists('python3') or return;
+    my ($version, $status) = eval { capture_cmd($python, '--version') };
+    return unless !$@ && defined($status) && $status == 0
+        && $version =~ /Python 3\.(\d+)/ && $1 >= 10 && $1 <= 13;
+    my $minor = $1;
+    return unless (command_exists('cc') || command_exists('gcc')) && python_headers($python, $minor);
+    return ('venv', $python);
+}
+
+# Python.h of python3.$minor, found through its python3-config (no Python is run).
+sub python_headers {
+    my ($python, $minor) = @_;
+    my $dir = dirname($python);
+    for my $config ("$dir/python3.$minor-config", "$dir/python3-config",
+                    command_exists("python3.$minor-config"), command_exists('python3-config')) {
+        next unless defined($config) && -f $config && -x $config;
+        my ($includes, $status) = eval { capture_cmd($config, '--includes') };
+        next if $@ || !defined($status) || $status != 0;
+        return 1 if grep { m{python3\.$minor\b} && -f "$_/Python.h" } $includes =~ /-I(\S+)/g;
+    }
+    return 0;
+}
+
+# nanoID is optional (-CL nanoid): without a way to install it, warn instead of stopping.
+sub nanoid_skipped {
+    my ($name) = @_;
+    return 0 unless $name eq 'nanoid';
+    return 0 if find_ont_program('nanoid') || nanoid_install_route();
+    if (!$nanoidSkipWarned++) {
+        my $msg = "nanoID was not installed: it needs micromamba, mamba or conda, or python3 (3.10-3.13) with venv, pip, "
+            . "its development headers (e.g. the python3-dev package) and a C compiler, to compile nanoID's pyabpoa dependency. "
+            . "LotuS3 -CL nanoid is unavailable until then; install one and rerun perl helpers/autoInstall.pl --ont-only.\n";
+        print $msg; $finalWarning .= $msg;
+    }
+    return 1;
+}
+
+# Pinned nanoID sdist into bin/nanoid_env. Its Python dependencies come from PyPI
+# (pip resolves them). A failed install warns and leaves the configuration unchanged.
+sub install_nanoid {
+    my ($version, $repo, $sha) = ont_tool_spec('nanoid');
+    my ($route, $tool) = nanoid_install_route();
+    my $env = nanoid_env_dir();
+    my $installed = eval {
+        die "no conda-type tool or python3 3.10-3.13 found\n" unless $route;
+        my $stage = tempdir("nanoid-install-XXXXXXXX", DIR => $bdir, CLEANUP => 1);
+        my $archive = "$stage/nanoid-$version.tar.gz";
+        getS2("https://github.com/$repo/releases/download/$version/nanoid-$version.tar.gz", $archive, $sha);
+        remove_tree($env) if -e $env;
+        if ($route eq 'conda') {
+            run_cmd($tool, 'create', '-y', '-p', $env, '--override-channels', '-c', 'conda-forge', '-c', 'bioconda',
+                'python>=3.10,<3.14', 'vsearch', 'pyabpoa', 'pip');
+        } else {
+            run_cmd($tool, '-m', 'venv', $env);
+        }
+        run_cmd("$env/bin/python", '-m', 'pip', 'install', '--no-input', '--disable-pip-version-check', $archive);
+        my $exe = nanoid_env_exe();
+        die "Installed nanoID at $exe lacks the command-line interface LotuS needs. See its output above.\n"
+            unless compatible_ont_program('nanoid', $exe);
+        abs_path($exe);
+    };
+    return $installed if defined $installed;
+    (my $why = $@) =~ s/\s+\z//;
+    remove_tree($env) if -e $env;
+    my $msg = "nanoID was not installed: $why\nLotuS3 -CL nanoid is unavailable; the existing nanoid configuration entry was preserved.\n";
+    print $msg; $finalWarning .= $msg;
+    return;
 }
 
 # Barbell has no Intel macOS release: without Rust it is skipped there instead of stopping the install.
@@ -1755,6 +1842,7 @@ sub ont_skipped_on_mac {
 sub check_ont_build_requirements {
     my $needs_rust = 0; my $needs_make = 0;
     for my $name (ont_programs_to_install()) {
+        next if $name eq 'nanoid'; #a Python environment, not a build; checked by nanoid_skipped
         next if find_ont_program($name);
         if ($name eq 'savont' && !ont_rust_available()) {
             eval {
@@ -1883,8 +1971,10 @@ sub install_ont_program {
 
 sub install_ont_programs {
     for my $name (ont_programs_to_install()) {
-        my $path = install_ont_program($name);
-        @txt = addInfoLtS($name, $path, \@txt, 1);
+        my $path = $name eq 'nanoid'
+            ? (find_ont_program('nanoid') // install_nanoid())
+            : install_ont_program($name);
+        @txt = addInfoLtS($name, $path, \@txt, 1) if defined $path;
     }
 }
 
@@ -2412,7 +2502,7 @@ sub user_options(){
 	$getUTAX = read_user_input("the UTAX database choice", [0, 1]);
 
 	if (!$onlyDbinstall) {
-		print "\n\n -- ONT -- Install ONT tools (Savont and Barbell)?\nSimply enter or \"1\" for yes, \"0\" for no.\nMinimap2 is included in the core installation for read mapping.\nAnswer: ";
+		print "\n\n -- ONT -- Install ONT tools (Savont, nanoID and Barbell)?\nSimply enter or \"1\" for yes, \"0\" for no.\nMinimap2 is included in the core installation for read mapping.\nAnswer: ";
 		$installONT = read_user_input("the ONT tools choice", [0, 1], 1);
 	}
 }

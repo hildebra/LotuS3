@@ -1,6 +1,6 @@
 # Oxford Nanopore amplicons
 
-Use `-p ONT` for the ONT workflow. Its default clusterer is **Savont** (`-CL savont`, also `-CL 9`). SDM prepares the reads, Savont calls ASVs, and LotuS backmaps reads to those ASVs to build per-sample abundances. The existing taxonomy and output stages then continue normally.
+Use `-p ONT` for the ONT workflow. Its default clusterer is **Savont** (`-CL savont`, also `-CL 9`). SDM prepares the reads, Savont calls ASVs, and LotuS backmaps reads to those ASVs to build per-sample abundances. The existing taxonomy and output stages then continue normally. [nanoID](#nanoid-asvs) (`-CL nanoid`) is an alternative ASV caller on the same route.
 
 ## Configure the tools
 
@@ -10,13 +10,13 @@ Install or register the ONT dependencies from this checkout:
 perl helpers/autoInstall.pl --ont-only
 ```
 
-The installer locates or installs [Savont](https://github.com/bluenote-1577/savont), [minimap2](https://github.com/lh3/minimap2) and [Barbell](https://github.com/rickbeeloo/barbell), then registers their absolute paths in the installation-root `lOTUs.cfg`. New downloads are pinned to Savont 0.7.0, Barbell 0.3.2, and minimap2 2.28. Savont source builds require Rust/Cargo >=1.88, C/C++ compilers, and CMake. When suitable Rust/Cargo is unavailable, the installer tries a pinned Bioconda Savont binary, extracted by a Perl helper using `Archive::Tar`, `IO::Uncompress::Unzip`, and the `zstd` command-line tool; Python and Conda are not required. An unusable fallback aborts with instructions to install Rust and compile Savont. See [installation](installation.md#adding-ont-tools-to-an-existing-installation) for platform details and manual configuration.
+The installer locates or installs [Savont](https://github.com/bluenote-1577/savont), [minimap2](https://github.com/lh3/minimap2) and [Barbell](https://github.com/rickbeeloo/barbell), then registers their absolute paths in the installation-root `lOTUs.cfg`. New downloads are pinned to Savont 0.7.0, Barbell 0.3.2, and minimap2 2.28. Savont source builds require Rust/Cargo >=1.88, C/C++ compilers, and CMake. When suitable Rust/Cargo is unavailable, the installer tries a pinned Bioconda Savont binary, extracted by a Perl helper using `Archive::Tar`, `IO::Uncompress::Unzip`, and the `zstd` command-line tool; Python and Conda are not required. An unusable fallback aborts with instructions to install Rust and compile Savont. The installer also sets up [nanoID](https://github.com/dietertourlousse/nanoID) 0.1 in its own environment, `bin/nanoid_env` (see [nanoID ASVs](#nanoid-asvs)). See [installation](installation.md#adding-ont-tools-to-an-existing-installation) for platform details and manual configuration.
 
-The full installer includes ONT tools when you accept the initial all-dependencies choice or answer yes to the ONT question in detailed configuration. `--ont-only` installs the three tools directly. Barbell uses a pinned prebuilt release where available. Its use remains optional: SDM is the default preprocessor (`-ontDemux 0`), and `-ontDemux barbell` enables Barbell preprocessing.
+The full installer includes ONT tools when you accept the initial all-dependencies choice or answer yes to the ONT question in detailed configuration. `--ont-only` installs the four tools directly. Barbell uses a pinned prebuilt release where available. Its use remains optional: SDM is the default preprocessor (`-ontDemux 0`), and `-ontDemux barbell` enables Barbell preprocessing.
 
 This checkout bundles the validated static Linux x86-64 **SDM 3.51 beta** executable in `bin/sdm`. ONT preprocessing requires SDM >=3.51 or a build advertising `ONT amplicon end matching: enabled` in `-version`. LotuS checks the executable selected by the `sdm` configuration entry before processing, because older SDM versions may silently ignore unknown options. If your configuration points elsewhere, update that executable or point it to this checkout's `bin/sdm`. Other platforms require a compatible SDM build.
 
-The default configuration includes PATH-based `savont` and `barbell` entries. The installer adds missing entries for the selected programs to older configuration files. Barbell is optional; SDM remains responsible for read preparation and counts. The usual LotuS dependencies and reference databases still apply.
+The default configuration includes PATH-based `savont`, `nanoid` and `barbell` entries. The installer adds missing entries for the selected programs to older configuration files. Barbell is optional; SDM remains responsible for read preparation and counts. The usual LotuS dependencies and reference databases still apply.
 
 The default Barbell command is `barbell kit -k <kit> -i <reads> -o <directory> -t <threads>`. LotuS adds `--maximize` only with `-ontBarbellMaximize 1`. The installer checks for the supported command interface before registering Barbell; upstream development versions may change their command-line options.
 
@@ -149,9 +149,49 @@ Savont mode requires single-end FASTQ input. It accepts `-highmem 0`; SDM derepl
 
 Savont already performs de novo chimera removal, so LotuS skips its extra de novo check for this clusterer. The existing optional reference chimera checks still apply. Final outputs use the normal LotuS names, including `OTU.fna`, `OTU.txt`, and `OTU.biom`, with ASV identifiers.
 
+## nanoID ASVs
+
+`-CL nanoid` (also `-CL 10`) uses [nanoID](https://github.com/dietertourlousse/nanoID) 0.1 instead of Savont. It requires `-p ONT`:
+
+```bash
+./lotus3 -p ONT -CL nanoid -i reads/ -m samples.tsv -o ont_nanoid -t 8
+```
+
+nanoID denoises each sample on its own (`nanoid condens`) and then pools the per-sample ASVs (`nanoid profile`). LotuS runs it as follows:
+
+1. SDM uses `configs/sdm_ONT_nanoID.txt`. It demultiplexes the reads, removes barcodes and primers, turns reverse-complement reads to the forward strand, and quality-filters the reads. It writes each sample's primary-quality reads to its own FASTQ, `<SampleID>.fq`, without the SDM base quota. **Reads are not dereplicated:** nanoID needs every read copy and its base qualities.
+2. For each non-empty sample, LotuS runs `nanoid condens -i <SampleID>.fq -o nanoid_condens -t <threads> --skip_cutadapt`. `--skip_cutadapt` is needed because SDM has already removed the primers. In nanoID 0.1 this option passes the reads on unchanged, so nanoID then applies no primer, length, quality or N filter of its own: **SDM's preset is the only read filter.** A sample in which nanoID finds no ASV is left out of pooling, and the log names it.
+3. `nanoid profile -i nanoid_condens -o nanoid_profile -t <threads>` pools the ASVs.
+4. Counts come from backmapping, as for Savont. minimap2 maps every filtered read (`map-ont`, `-backmap_id 0.95`), and SDM builds the matrix with the nanoID ASVs as seeds, paired by exact sequence. nanoID's own count table is kept for comparison in `LotuSLogS/nanoID/`, together with `nanoid_asvs.fasta` and `nanoid_profile.log`. That table holds nanoID's EM-estimated counts, not the counts in `OTU.txt`.
+
+The preset mirrors the read filters that nanoID's built-in Cutadapt step would apply:
+
+| SDM setting | Preset value | nanoID 0.1 default it replaces |
+| --- | --- | --- |
+| `minSeqLength` / `maxSeqLength` | `1200` / `1800` | `--cutadapt_minimum_length` / `--cutadapt_maximum_length` |
+| `minAvgQuality` | `16` | `--cutadapt_mean_quality 16` (a maximum mean error rate of 2.5%) |
+| `QualWindowWidth` / `QualWindowThreshhold` | `150` / `14` | none; rejects reads with a long low-quality stretch |
+| `maxAmbiguousNT` | `0` | `--max-n 0` |
+| `RejectSeqWithoutFwdPrim` / `RejectSeqWithoutRevPrim` | `T` / `T` | required linked primer pair (`--discard-untrimmed`) |
+| `CheckForReversedSeqs` | `T` | `--revcomp`; nanoID compares reads on the plus strand only |
+| Quality trimming, homopolymer trimming and truncation | disabled | none; poor reads are rejected rather than shortened |
+
+The defaults suit full-length 16S. For shorter amplicons, lower the length limits in a copy of the preset passed with `-s`. SDM's average Phred score (Q16) is more lenient than nanoID's mean error rate: a read with a few very poor bases can pass the average-Phred filter but fail the error-rate filter. The 150-base window filter removes most such reads.
+
+Other rules for nanoID:
+
+- nanoID runs `vsearch` and expects it on `PATH`. For its nanoID calls, LotuS puts the directory of `nanoid` (whose conda environment holds a `vsearch`) and then that of the configured `vsearch` first on `PATH`.
+- nanoID removes chimeras itself (VSEARCH `uchime3_denovo` and its own bimera check), so LotuS skips its extra de novo chimera check, as for Savont.
+- `-ontPrimerState removed` is rejected with nanoID. Without primers, SDM cannot turn reads to the forward strand, and nanoID compares only that strand.
+- The percentage form of `maxAmbiguousNT` also works with nanoID and is applied to the per-sample files.
+- `-saveDemultiplex 2` keeps the per-sample FASTQs that nanoID read, as `demultiplexed/*.fq.gz` in the output directory. Otherwise they are written under `tmpFiles/` and removed after nanoID.
+- `-derepMin` does not apply, and `-highmem 0` is accepted, as for Savont.
+
+The installer puts nanoID into `bin/nanoid_env` and registers `bin/nanoid_env/bin/nanoid`. It uses micromamba, mamba or conda when one is on `PATH` (Python 3.10–3.13, VSEARCH, pyabpoa and pip from conda-forge and bioconda). Otherwise it makes a Python virtual environment with a `python3` 3.10–3.13. PyPI has no prebuilt pyabpoa (a nanoID dependency), so pip compiles it there: this route needs a C compiler and the Python development headers (for example the `python3-dev` package), and the installer only takes it when both are present. It then installs the pinned nanoID 0.1 release with pip, checking its SHA-256 first. pip resolves nanoID's other Python dependencies from PyPI, and their versions are not pinned. Without conda or a suitable Python, or if the install fails, the installer warns and continues; the other ONT tools are still installed. An existing compatible `nanoid` on `PATH` or in `lOTUs.cfg` is registered instead.
+
 ## Citations
 
-When used, Barbell is cited as Beeloo et al. (2026), *Barbell reveals and resolves demultiplexing and trimming issues in Nanopore data*, Bioinformatics 42(6):btag349, [doi:10.1093/bioinformatics/btag349](https://doi.org/10.1093/bioinformatics/btag349). Savont is cited as Shaw et al. (2026), *Sensitive long-read amplicon sequence variant recovery with savont*, bioRxiv preprint, [doi:10.64898/2026.05.26.727271](https://doi.org/10.64898/2026.05.26.727271).
+When used, Barbell is cited as Beeloo et al. (2026), *Barbell reveals and resolves demultiplexing and trimming issues in Nanopore data*, Bioinformatics 42(6):btag349, [doi:10.1093/bioinformatics/btag349](https://doi.org/10.1093/bioinformatics/btag349). Savont is cited as Shaw et al. (2026), *Sensitive long-read amplicon sequence variant recovery with savont*, bioRxiv preprint, [doi:10.64898/2026.05.26.727271](https://doi.org/10.64898/2026.05.26.727271). nanoID is cited as Tourlousse (2026), *nanoID* v0.1 (manuscript in preparation), [github.com/dietertourlousse/nanoID](https://github.com/dietertourlousse/nanoID), together with VSEARCH (Rognes et al. 2016, PeerJ 4:e2584), which it runs.
 
 LotuS records these in `LotuSLogS/citations.txt` when the corresponding stage runs. A Barbell demultiplex-only run cites Barbell without citing Savont.
 
@@ -165,7 +205,7 @@ Run the wiring regression suite with:
 prove -v tests/ont_integration.t
 ```
 
-The suite runs real bundled SDM with small synthetic reads and controlled stand-ins for Savont, Barbell, and the mappers. A temporary copy of the pipeline stops after SDM writes the abundance matrix; taxonomy and other unrelated downstream stages are outside these tests. The tests check pooled gzip input with offset/substitution/insertion/deletion barcodes, reverse-complement reads and reversed qualities, search-window and two-end rules, initial-call-only ONT flags, SDM version gating, primer trimming, rejection of low-average-quality/low-window-quality/ambiguous/primer-missing reads, exclusion of secondary-quality reads, empty-input handling, retention of duplicate reads, shared read names across samples, zero-hit samples, grouped counts, VSEARCH FASTA conversion, dereplication for other clusterers, multiple-ASV consensus/count preservation, dropped barcodes, option validation, tool failures, and dry-run preservation. Real ONT data and installed external tools are still needed for biological validation.
+The suite runs real bundled SDM with small synthetic reads and controlled stand-ins for Savont, nanoID, Barbell, and the mappers. A temporary copy of the pipeline stops after SDM writes the abundance matrix; taxonomy and other unrelated downstream stages are outside these tests. The tests check pooled gzip input with offset/substitution/insertion/deletion barcodes, reverse-complement reads and reversed qualities, search-window and two-end rules, initial-call-only ONT flags, SDM version gating, primer trimming, rejection of low-average-quality/low-window-quality/ambiguous/primer-missing reads, exclusion of secondary-quality reads, empty-input handling, retention of duplicate reads, shared read names across samples, zero-hit samples, grouped counts, VSEARCH FASTA conversion, dereplication for other clusterers, multiple-ASV consensus/count preservation, dropped barcodes, option validation, tool failures, and dry-run preservation. The nanoID cases check the per-sample FASTQs nanoID receives (oriented, primer-free, not dereplicated), the `condens`/`profile` calls, samples without ASVs, saved demultiplexed reads, and failures. Real ONT data and installed external tools are still needed for biological validation.
 
 `bin/savont2uc.pl` is also provided as a standalone converter for Savont's native read-to-ASV assignments. The normal pipeline uses backmapping and does not call this helper.
 

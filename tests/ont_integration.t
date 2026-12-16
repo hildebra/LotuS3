@@ -1,5 +1,5 @@
 #!/usr/bin/env perl
-# ONT wiring regressions: real bundled SDM, controlled Barbell/Savont/mappers.
+# ONT wiring regressions: real bundled SDM, controlled Barbell/Savont/nanoID/mappers.
 #
 # Run: prove -v tests/ont_integration.t
 # No scientific validation of the stand-in tools is implied. A temporary copy of
@@ -8,7 +8,7 @@ use strict;
 use warnings;
 use FindBin;
 use lib "$FindBin::Bin/lib";
-use File::Basename qw(basename);
+use File::Basename qw(basename dirname);
 use File::Spec;
 use File::Temp qw(tempdir);
 use IO::Compress::Gzip qw(gzip $GzipError);
@@ -783,6 +783,85 @@ case test_empty_savont_output_stops_before_backmapping => sub {
     is_deeply($t->tool_calls('minimap2'), [], 'no backmapping');
 };
 
+# --- nanoID: SDM per-sample reads -> nanoid condens (per sample) -> profile -> backmapping
+
+case test_nanoid_gets_oriented_per_sample_reads_and_counts_by_backmapping => sub {
+    my $t = shift;
+    my $full = $t->{fwd} . $t->{seq} . $t->{revcomp};
+    $t->append_read('reverse_strand', sequence => rc($full));
+    $t->run_lotus(extra => ['-CL', 'nanoid']);
+    my $state = $t->check_counts({ s1 => 5, s2 => 3 });
+    is($state->{cluster}, 10, 'nanoID clusterer');
+    is($state->{dereplication}, 0, 'no SDM dereplication');
+    is_deeply([glob("$t->{out}/tmpFiles/derep*")], [], 'no derep files');
+    is(basename($state->{sdm_options}), 'sdm_ONT_nanoID.txt', 'nanoID SDM preset');
+    contains($t->sdm_commands->[0], '-o_demultiplex');
+    lacks($t->sdm_commands->[0], '-o_dereplicate');
+    lacks($t->sdm_commands->[0], '-o_demultiplex_gz');
+    my $calls = $t->tool_calls('nanoid');
+    is_deeply([map { $_->[1] } @$calls], [qw(condens condens profile)], 'condens per sample, then profile');
+    is_deeply([map { basename(after($_, '-i')) } @$calls[0, 1]], ['s1.fq', 's2.fq'], 'one SDM FASTQ per sample');
+    ok(has_arg($_, '--skip_cutadapt'), 'nanoID Cutadapt skipped') for @$calls[0, 1];
+    my $condens = "$t->{out}/tmpFiles/nanoid_condens";
+    is(canon(after($calls->[2], '-i')), canon($condens), 'profile pools the condens outputs');
+    my @s1 = text_lines(read_text("$condens/s1_input_snapshot.fq"));
+    is_deeply(every4(\@s1, 1), [($t->{seq}) x 5], 'primer-free reads, all on the forward strand');
+    my $prepared = "$t->{out}/tmpFiles/nanoid_reads.fq";
+    is(count_of(read_text($prepared), "\n+\n"), 8, 'all filtered reads kept for backmapping');
+    is(canon($t->tool_calls('minimap2')->[0][-1]), canon($prepared), 'minimap2 maps the filtered reads');
+    my @seed = text_lines(read_text($state->{seed}));
+    is(join('', @seed[1 .. $#seed]), $t->{consensus}, 'seed keeps the nanoID ASV');
+    ok(-s "$t->{out}/LotuSLogS/nanoID/nanoid_asvs_cts.tsv", "nanoID's own count table kept");
+    ok(!-e "$t->{out}/tmpFiles/demultiplexed", 'temporary per-sample reads removed');
+    contains(read_text("$t->{out}/LotuSLogS/citations.txt"), 'nanoID ASV denoising');
+    contains(read_text("$t->{out}/LotuSLogS/run_manifest.txt"), 'nanoID input: SDM per-sample filtered FASTQ');
+    is_deeply($t->tool_calls('savont'), [], 'Savont not called');
+};
+
+case test_nanoid_sample_without_asvs_is_left_out_of_profile_but_counted => sub {
+    my $t = shift;
+    $t->{env}{ONT_TEST_NANOID_EMPTY} = 's2';
+    my $output = $t->run_lotus(extra => ['-CL', 'nanoid'])->{output};
+    $t->check_counts;
+    contains($output, 'nanoID found no ASVs in 1 sample(s): s2');
+    ok(!-e "$t->{out}/tmpFiles/nanoid_condens/s2_nanoid_final.fasta", 'empty ASV file removed before profile');
+};
+
+case test_nanoid_saved_demultiplexed_reads_are_compressed_after_nanoid => sub {
+    my $t = shift;
+    $t->run_lotus(extra => ['-CL', 'nanoid', '-saveDemultiplex', '2']);
+    $t->check_counts;
+    is(canon(dirname(after($t->tool_calls('nanoid')->[0], '-i'))), canon("$t->{out}/demultiplexed"), 'nanoID reads the saved copies');
+    is_deeply([glob("$t->{out}/demultiplexed/*.fq")], [], 'no uncompressed per-sample FASTQ left');
+    is(count_of(gunzip_text("$t->{out}/demultiplexed/s1.fq.gz"), "\n+\n"), 4, 'saved s1 reads');
+};
+
+case test_nanoid_failure_stops_before_backmapping => sub {
+    my $t = shift;
+    $t->{env}{ONT_TEST_FAIL} = '1';
+    my $result = $t->run_lotus(extra => ['-CL', 'nanoid'], ok => 0);
+    contains($result->{output}, 'nanoID condens');
+    is_deeply($t->tool_calls('minimap2'), [], 'no backmapping');
+    ok(!-e "$t->{out}/OTU.txt", 'no OTU table');
+};
+
+case test_nanoid_no_asvs_in_any_sample_stops => sub {
+    my $t = shift;
+    $t->write_map(rows => [['s1', 's1.fq']]);
+    $t->{env}{ONT_TEST_NANOID_EMPTY} = 's1';
+    my $result = $t->run_lotus(extra => ['-CL', 'nanoid'], ok => 0);
+    contains($result->{output}, 'nanoID found no ASVs in any sample');
+    is_deeply([map { $_->[1] } @{ $t->tool_calls('nanoid') }], ['condens'], 'profile not run');
+};
+
+case test_missing_nanoid_is_reported => sub {
+    my $t = shift;
+    unlink "$t->{tools}/nanoid" or die "$!\n";
+    my $result = $t->run_lotus(extra => ['-CL', 'nanoid', '--dry-run'], ok => 0);
+    contains($result->{output}, 'No valid nanoid executable');
+    ok(!-e $t->{out}, 'no output created');
+};
+
 case test_invalid_flags_rejected => sub {
     my $t = shift;
     for my $args (['-barcodeSearchWindow', '0'], ['-barcodeSearchWindow', '10001'], ['-barcodeSearchWindow', '2.5'],
@@ -790,7 +869,8 @@ case test_invalid_flags_rejected => sub {
         ['-ontDemux', 'invalid'], ['-ontBarbellMaximize', '2'], ['-ontBarbellMaximize', '1'], ['-ontPrimerState', 'invalid'],
         ['-p', 'miSeq', '-ontPrimerState', 'removed'], ['-p', 'miSeq', '-ontDemux', 'barbell'], ['-p', 'miSeq', '-CL', 'savont'],
         ['-ontMinReads', '-1'], ['-ontWriteFastqCol', '2'], ['-savontSingleStrand', '2'], ['-savontQualCutoff', '101'],
-        ['-savontMinBaseQual', '-1'], ['-savontChimeraErrors', '-1']) {
+        ['-savontMinBaseQual', '-1'], ['-savontChimeraErrors', '-1'], ['-p', 'miSeq', '-CL', 'nanoid'],
+        ['-CL', 'nanoid', '-ontPrimerState', 'removed']) {
         subtest "args=@$args" => sub {
             $t->run_lotus(extra => $args, ok => 0);
             is_deeply($t->tool_calls, [], 'no tools called');

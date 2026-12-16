@@ -110,6 +110,7 @@ my $VSused      = 1;
 my $internalMapper = "V/USEARCH";
 my $cdhitBin    = "";
 my $savontBin   = ""; #absolute path to savont binary (ONT ASV caller)
+my $nanoidBin   = ""; #absolute path to the nanoid entry point (ONT ASV caller, Python)
 my $barbellBin  = ""; #absolute path to barbell binary (ONT demultiplexer)
 my $mini2Bin    = "";
 my $mjar = ""; #RDP multiclassifier java archieve (e.g. /YY/MultiClassifier.jar)
@@ -171,6 +172,7 @@ my $sdmHiseqOpt = "$RealBin/configs/sdm_hiSeq.txt";
 my $sdmPacBioOpt = "$RealBin/configs/sdm_PacBio_LSSU.txt";
 my $sdmPacBioITSOpt = "$RealBin/configs/sdm_PacBio_ITS.txt";
 my $sdmONTsavontOpt = "$RealBin/configs/sdm_ONT_SAVONT_opt.txt"; #Filtered, primer-trimmed individual reads for Savont
+my $sdmONTnanoidOpt = "$RealBin/configs/sdm_ONT_nanoID.txt"; #Filtered, primer-trimmed, oriented per-sample reads for nanoID
 my $ontDemux      = "0";          #ONT: SDM handles input by default; "barbell" runs demultiplexing first
 my $ontKit        = "";           #barbell kit, e.g. SQK-RBK114-96 (required when -ontDemux barbell)
 my $ontBarbellMaximize = 0;       #opt in to Barbell's more permissive assignments
@@ -187,7 +189,7 @@ my $savontChimeraErrors = 0;   #allowable errors in chimera detection (0=strict;
 my $savontMaxAmbiguousPercent; #Optional per-read percentage from the Savont SDM preset.
 
 my $ClusterPipe_pre = "?"; #default is unknown..
-my $ClusterPipe     = 1; #use UPARSE (1), SWARM (2), cd-hit (3), UNOISE (6), DADA2 (7), VSEARCH (8), or savont (9)
+my $ClusterPipe     = 1; #use UPARSE (1), SWARM (2), cd-hit (3), UNOISE (6), DADA2 (7), VSEARCH (8), savont (9) or nanoID (10)
 my $clusteringNameStr = "UPARSE";
 my $clustMode = "de novo";
 
@@ -656,7 +658,7 @@ $mainMapping = "-optimalRead2Cluster $tmpOTU.clstr " if ($ClusterPipe == 3);
 #----------------  SEED extension -------------------
 #sdm based Seed extension of OTU clusters
 if ( $exec == 0 && $onlyTaxRedo == 0 && $TaxOnly eq "0" ) {
-    if ($ClusterPipe == 9) {
+    if (ont_asv_caller()) {
         # Register all samples, including those with no hits. SDM counts each
         # mapped read from its sample-prefixed ID, without a dereplication map.
         my %count_map = ('#SampleID' => ['SampleIDinHead']);
@@ -691,12 +693,12 @@ if ( $exec == 0 && $onlyTaxRedo == 0 && $TaxOnly eq "0" ) {
 
 	my $status = 0;
 	my $mrgSentence = ""; $mrgSentence = "and merging pairs of " if ($numInput == 2);
-    printL (frame($ClusterPipe == 9 ? "Counting filtered reads per Savont ASV" : "Extending ${mrgSentence}${OTU_prefix} Seeds",1,2), 0);
+    printL (frame(ont_asv_caller() ? "Counting filtered reads per $clusteringNameStr ASV" : "Extending ${mrgSentence}${OTU_prefix} Seeds",1,2), 0);
 	my $seedLogOffset = -s $progOutPut || 0;
     $status = systemL($sdmcmd, "Seed extension", 0); #actual sdm derep step
 	#sdm writes the only abundance matrix (-otu_matrix), so no later step can run without it
 	printL "SDM seed extension failed, so no ${OTU_prefix} abundance matrix was built; see $logDir/SeedExtensionStats.log and $progOutPut.\n", 31 if ($status);
-	preserve_savont_consensus($tmpOTU, $OTUSEED, $OTUmFile, $mapHref) if $ClusterPipe == 9;
+	preserve_savont_consensus($tmpOTU, $OTUSEED, $OTUmFile, $mapHref) if ont_asv_caller();
 	$seedExtRep = seed_extension_report($seedLogOffset);
 	printL(frame($seedExtRep,1,3),0) if ($numInput != 2); #paired: closed after read merging
 	#/////////////////////////////////////////  paired read merging /////////////////////
@@ -1050,8 +1052,12 @@ sub sdm_dereplication_metadata {
     };
 }
 
+# ONT long-read ASV callers (Savont, nanoID) get SDM's individual filtered reads,
+# without dereplication; their ASVs are counted by backmapping those reads.
+sub ont_asv_caller { return $ClusterPipe == 9 || $ClusterPipe == 10; }
+
 # SDM accepts integer ambiguity counts. LotuS interprets percentages only in
-# the Savont path, after SDM has established each read's trimmed length.
+# the Savont/nanoID path, after SDM has established each read's trimmed length.
 sub read_sdm_ambiguity_options {
     my ($file) = @_;
     my ($text, $entries) = read_sdm_options($file);
@@ -1060,7 +1066,7 @@ sub read_sdm_ambiguity_options {
         my ($key, $value) = @$entry;
         next unless $key =~ /^\*?maxAmbiguousNT$/;
         if ($value =~ /^(\d+(?:\.\d+)?)%$/ && $1 <= 100) {
-            die "Percentage maxAmbiguousNT requires Savont.\n" unless $ClusterPipe == 9;
+            die "Percentage maxAmbiguousNT requires -CL savont or nanoid.\n" unless ont_asv_caller();
             $percentages{$key} = 0 + $1;
         } elsif ($value =~ /^-?\d+$/) {
             delete $percentages{$key};
@@ -1080,7 +1086,7 @@ sub prepare_ont_sdm_input {
     my $remove_primers = $ontPrimerState eq 'removed';
     # Keep original sample prefixes unique throughout mapping. Combine columns
     # after counting, including SDM's special case where every group is the same.
-    my $combine_later = $ClusterPipe == 9 && $saveDemulti != 1
+    my $combine_later = ont_asv_caller() && $saveDemulti != 1
         && grep { $_ eq 'CombineSamples' } @headers;
     my $sdm_map_path = $cpMapFile;
     if ($remove_primers || $combine_later) {
@@ -1095,7 +1101,7 @@ sub prepare_ont_sdm_input {
     }
     return $sdm_map_path if $saveDemulti == 1;
     my ($original, $percentages) = read_sdm_ambiguity_options($sdmOpt);
-    $savontMaxAmbiguousPercent = $percentages->{'maxAmbiguousNT'} if $ClusterPipe == 9;
+    $savontMaxAmbiguousPercent = $percentages->{'maxAmbiguousNT'} if ont_asv_caller();
     return $sdm_map_path unless $remove_primers || keys %$percentages;
 
     my %override;
@@ -1117,7 +1123,7 @@ sub prepare_ont_sdm_input {
     $effective .= join('', map { "$_\t$override{$_}\n" } sort keys %override);
     atomic_write_text("$outdir/primary/sdm_original_options.txt", $original);
     $sdmOpt = $remove_primers ? "$outdir/primary/sdm_ONT_removed.txt"
-        : "$outdir/primary/sdm_ONT_SAVONT_effective.txt";
+        : "$outdir/primary/sdm_ONT_" . ($ClusterPipe == 10 ? 'nanoID' : 'SAVONT') . "_effective.txt";
     atomic_write_text($sdmOpt, $effective);
     printL "ONT primers already removed: SDM skips primer searching/rejection; effective map $sdm_map_path\n", 0
         if $remove_primers;
@@ -1156,6 +1162,7 @@ sub record_ont_citation {
     my %references = (
         barbell => "Barbell ONT demultiplexing: Beeloo R, Groot Koerkamp R, Jia X, Broekhuizen-Stins MJ, van IJken L, Broens EM, Zomer A, Dutilh BE. (2026). Barbell reveals and resolves demultiplexing and trimming issues in Nanopore data. Bioinformatics 42(6):btag349. https://doi.org/10.1093/bioinformatics/btag349\n",
         savont => "Savont ASV clustering: Shaw J, Riisgaard-Jensen M, Andersen KS, Kirkegaard R, Dueholm MKD, Li H. (2026). Sensitive long-read amplicon sequence variant recovery with savont. bioRxiv 2026.05.26.727271 (preprint). https://doi.org/10.64898/2026.05.26.727271\n",
+        nanoid => "nanoID ASV denoising: Tourlousse D. (2026). nanoID: long-read amplicon denoising and profiling tool, v0.1 (manuscript in preparation). https://github.com/dietertourlousse/nanoID ; nanoID uses VSEARCH: Rognes T, Flouri T, Nichols B, Quince C, Mahe F. (2016). VSEARCH: a versatile open source tool for metagenomics. PeerJ 4:e2584.\n",
     );
     die "Unknown ONT citation: $tool\n" unless exists $references{$tool};
     $citations .= $references{$tool} if index($citations, $references{$tool}) < 0;
@@ -1246,10 +1253,11 @@ sub sdmStep1{
 	
 	
 	my $sdmOut     = "$filOutCmd $filterOut $filOutCmdAdd $filterOutAdd  ";
-    if ($ClusterPipe == 9 && $saveDemulti != 1) {
+    if (ont_asv_caller() && $saveDemulti != 1) {
         # Primary output passes the main SDM filters and retains sample labels.
-        # Every read copy and its qualities go directly to Savont and backmapping.
-        $filterOut = "$lotus_tempDir/savont_reads.fq";
+        # Every read copy and its qualities go directly to Savont (nanoID: the
+        # per-sample copies below) and to backmapping.
+        $filterOut = "$lotus_tempDir/" . ($ClusterPipe == 10 ? 'nanoid' : 'savont') . "_reads.fq";
         $filterOutAdd = "";
         $sdmOut = "-o_fastq $filterOut -suppressOutput 2";
     }
@@ -1274,7 +1282,7 @@ sub sdmStep1{
 	# ONT end matching applies only to primary read preparation, never HQ seeds/matrices.
 	my $ontMatchOpt = $platform eq "ont"
 		? "-ontMode 1 -barcodeSearchWindow $ontBarcodeSearchWindow -ontBarcodeEnds $ontBarcodeEnds" : "";
-	if ( $saveDemulti == 2 || $saveDemulti == 1 || $ClusterPipe == 7 ) {
+	if ( $saveDemulti == 2 || $saveDemulti == 1 || $ClusterPipe == 7 || $ClusterPipe == 10 ) {
 		$sdmDemultiDir = "$outdir/demultiplexed/";
 		if ( $saveDemulti == 1 ) { 
 			printL frame("Demultiplexed input files into single samples, no quality filtering done\nWill abort after demultiplexing (mode \"1\" is only for preparing publication ready, raw sequences)!\n"),0;
@@ -1284,15 +1292,16 @@ sub sdmStep1{
 		#for valid paired output, need to keep them together..
 		$sdmOptStr .= "-pairedDemulti 1 " if ($paired > 1);
 
-		# DADA2 and Savont get uncompressed per-sample output: DADA2 reads it; for Savont the
-		# ambiguity pass rewrites it first, then it is compressed (Savont uses the primary FASTQ).
-		$sdmOptStr .= "-o_demultiplex_gz 1 " if (($ClusterPipe != 7 && $ClusterPipe != 9) || $saveDemulti == 1);
+		# DADA2, Savont and nanoID get uncompressed per-sample output: DADA2 and nanoID read
+		# it; for Savont the ambiguity pass rewrites it first, then it is compressed (Savont
+		# uses the primary FASTQ). Saved nanoID copies are compressed after nanoID ran.
+		$sdmOptStr .= "-o_demultiplex_gz 1 " if (($ClusterPipe != 7 && !ont_asv_caller()) || $saveDemulti == 1);
 		if ($ClusterPipe == 7){ #dada2.. no rd pair info in head!
 			$sdmOptStr .= "-pairedRD_HD_out 0 -derep_format fq -derepPerSR 1 -DemultiBPperSR 1e8 ";
 			$sdmOptStr .= "-onlyCanonicalNTs 1 -strictPositiveQualsOut 1 ";
 			$sdmDemultiDir = "$lotus_tempDir/demultiplexed/" if ($saveDemulti == 0);
 		}
-		if ($ClusterPipe == 9){ #Keep all requested per-sample output, without a base cap.
+		if (ont_asv_caller()){ #Keep all requested per-sample output, without a base cap.
 			$sdmOptStr .= "-DemultiBPperSR 0 ";
 			$sdmDemultiDir = "$lotus_tempDir/demultiplexed/" if ($saveDemulti == 0);
 		}
@@ -1434,12 +1443,12 @@ sub sdmStep1{
 		my $shrtRpt = parse_sdm_short_report($readSdmLog, $readSdmDereLog);
 		printL( frame("Finished primary read processing with sdm$sdm_peak_mem:\n".$shrtRpt."\nFor an extensive report see $mainSDMlog\n",1,3),0 );
 
-        if ($ClusterPipe == 9 && defined($savontMaxAmbiguousPercent) && $saveDemulti != 1) {
+        if (ont_asv_caller() && defined($savontMaxAmbiguousPercent) && $saveDemulti != 1) {
             my ($kept, $rejected) = filter_fastq_ambiguity_percent($filterOut, $savontMaxAmbiguousPercent);
-            my $report = "Savont ambiguity filter (maximum $savontMaxAmbiguousPercent% of trimmed bases): kept $kept; rejected $rejected.\n";
+            my $report = "$clusteringNameStr ambiguity filter (maximum $savontMaxAmbiguousPercent% of trimmed bases): kept $kept; rejected $rejected.\n";
             printL $report, 0;
             atomic_write_text("$logDir/savont_ambiguity_filter.log", $report);
-            if ($saveDemulti == 2) {
+            if ($saveDemulti == 2 || $ClusterPipe == 10) { #nanoID reads the per-sample copies
                 filter_fastq_ambiguity_percent($_, $savontMaxAmbiguousPercent) for glob("$sdmDemultiDir/*.fq");
             }
         }
@@ -2081,8 +2090,8 @@ sub strip_fasta_size_labels($){
 
 sub chimera_denovo($$){
 	my ($OTUfa, $otuMatrix) = @_;
-	#uparse, unoise, dada2, savont have their own chimera checks
-    if ($ClusterPipe == 1 ||$ClusterPipe == 7||$ClusterPipe == 6 || $ClusterPipe == 9 || !-e $OTUfa || $noChimChk == 1 || $noChimChk == 2 ){
+	#uparse, unoise, dada2, savont, nanoID have their own chimera checks
+    if ($ClusterPipe == 1 ||$ClusterPipe == 7||$ClusterPipe == 6 || ont_asv_caller() || !-e $OTUfa || $noChimChk == 1 || $noChimChk == 2 ){
 		return $OTUfa;
 	}
 	my $iniEntries = cntFastaEntrs($OTUfa);
@@ -2772,6 +2781,9 @@ sub readPaths_aligners($) {
 		elsif ( $line =~ m/^savont\s+(.+?)\s*$/ ) {
 			$savontBin = truePath($1);
 		}
+		elsif ( $line =~ m/^nanoid\s+(.+?)\s*$/ ) {
+			$nanoidBin = truePath($1);
+		}
 		elsif ( $line =~ m/^barbell\s+(.+?)\s*$/ ) {
 			$barbellBin = truePath($1);
 		}
@@ -3249,7 +3261,7 @@ sub announce_options{
 	#printL "$clustMode sequence clustering with $clusteringNameStr into ${OTU_prefix}'s\n",0;
 	printL "Sequencing platform     $platform\n", 0 ;
 	printL "Amplicon target         $organism, $ampliconType\n", 0;
-	printL($ClusterPipe == 9 ? "SDM dereplication      disabled for Savont; retaining individual filtered reads\n" : "Dereplication filter    -derepMin $dereplicate_minsize\n", 0);
+	printL(ont_asv_caller() ? "SDM dereplication      disabled for $clusteringNameStr; retaining individual filtered reads\n" : "Dereplication filter    -derepMin $dereplicate_minsize\n", 0);
 	printL "Coarse dereplication ANI $coarseDerep\n", 0 if defined $coarseDerep;
 	printL "Clustering algorithm    $clusteringNameStr -> ${OTU_prefix}'s\n",0;
 	
@@ -3525,6 +3537,13 @@ sub setClusterAlgo{
 		if ( $saveDemulti != 1 && !$onlyTaxRedo && (!-f $savontBin || !-x $savontBin) ) {
 			printL "No valid savont binary found at $savontBin\n (set 'savont <path>' in lOTUs.cfg)\n", 88;
 		}
+	}elsif ( $ClusterPipe_pre eq "NANOID" || $ClusterPipe_pre eq "10" ) {
+		$ClusterPipe = 10; $clusteringNameStr = "nanoID";
+        $sdmDerepDo = 0;
+		${OTU_prefix} = "ASV";
+		if ( $saveDemulti != 1 && !$onlyTaxRedo && (!-f $nanoidBin || !-x $nanoidBin) ) {
+			printL "No valid nanoid executable found at $nanoidBin\n (install it with: perl helpers/autoInstall.pl --ont-only, or set 'nanoid <path>' in lOTUs.cfg)\n", 88;
+		}
 	} else {#default pipeline
 		if (-f $usBin) {
 			$ClusterPipe = 1; $clusteringNameStr = "UPARSE";
@@ -3678,7 +3697,8 @@ sub mac_mode_screen_binaries {
 	for my $prog (
 		["vsearch", \$VSBin, "brew install vsearch"], ["usearch", \$usBin, "perl helpers/autoInstall.pl -link_usearch <path>"],
 		["swarm", \$swarmBin, "brew install swarm"], ["cd-hit", \$cdhitBin, "brew install cd-hit"],
-		["savont", \$savontBin, "perl helpers/autoInstall.pl --ont-only"], ["barbell", \$barbellBin, "perl helpers/autoInstall.pl --ont-only"],
+		["savont", \$savontBin, "perl helpers/autoInstall.pl --ont-only"], ["nanoid", \$nanoidBin, "perl helpers/autoInstall.pl --ont-only"],
+		["barbell", \$barbellBin, "perl helpers/autoInstall.pl --ont-only"],
 		["minimap2", \$mini2Bin, "brew install minimap2"], ["blastn", \$blastBin, "brew install blast"],
 		["makeblastdb", \$mkBldbBin, "brew install blast"], ["lambda3", \$lambda3Bin, "conda install -c bioconda lambda"],
 		["clustalo", \$clustaloBin, "brew install clustal-omega"], ["FastTree", \$fasttreeBin, "brew install fasttree"],
@@ -3759,6 +3779,9 @@ sub mac_mode_tools {
 	elsif ($cl =~ m/^(?:DADA2|7)$/) { ($want, $ok, $hint) = ("DADA2", $haveR && -f $dada2Scr, "install R >= 4 and rerun helpers/autoInstall.pl"); }
 	elsif ($cl =~ m/^(?:SAVONT|9)$/ && !-f $savontBin) {
 		mac_note("Savont is not installed (perl helpers/autoInstall.pl --ont-only); ONT ASVs cannot be called.");
+	}
+	elsif ($cl =~ m/^(?:NANOID|10)$/ && !-f $nanoidBin) {
+		mac_note("nanoID is not installed (perl helpers/autoInstall.pl --ont-only); ONT ASVs cannot be called.");
 	}
 	if (defined($want) && !$ok) {
 		my $alt = "";
@@ -3979,8 +4002,8 @@ sub prepLtsOptions{
 		$mini2RdPreset = "-x map-ont -u b --secondary=no -c ";
 		$ClusterPipe_pre = "SAVONT" if ($ClusterPipe_pre eq "?");#default, user can override with -CL
 		if ($sdmOpt eq ""){
-			$sdmOpt = ($ClusterPipe_pre eq "SAVONT" || $ClusterPipe_pre eq "9")
-				? $sdmONTsavontOpt
+			$sdmOpt = ($ClusterPipe_pre eq "SAVONT" || $ClusterPipe_pre eq "9") ? $sdmONTsavontOpt
+				: ($ClusterPipe_pre eq "NANOID" || $ClusterPipe_pre eq "10") ? $sdmONTnanoidOpt
 				: "$RealBin/configs/sdm_ONT_LSSU.txt";
 		}
 	}
@@ -4242,7 +4265,7 @@ my @taxonomy_options = (
 
 my $clustering_heading = "Clustering and chimera options";
 my @clustering_options = (
-  ['-CL|-clustering <uparse|swarm|cdhit|unoise|dada2|vsearch|savont>', 'Sequence clustering/denoising method: UPARSE, swarm, cd-hit, unoise3, dada2, VSEARCH, or savont (9, requires -p ONT). Numeric shortcuts are also accepted. ONT defaults to savont; other defaults depend on platform and installed tools.'],
+  ['-CL|-clustering <uparse|swarm|cdhit|unoise|dada2|vsearch|savont|nanoid>', 'Sequence clustering/denoising method: UPARSE, swarm, cd-hit, unoise3, dada2, VSEARCH, savont (9, requires -p ONT) or nanoID (10, requires -p ONT). Numeric shortcuts are also accepted. ONT defaults to savont; other defaults depend on platform and installed tools.'],
   ['-id <0-1>', 'Clustering identity threshold for OTUs. Default: 0.97.'],
   ['-vsearch_iddef <0-4>', 'VSEARCH identity definition for clustering/chimera checking: 0 CD-HIT; 1 edit distance over alignment length; 2 edit distance excluding terminal gaps; 3 MBL definition; 4 BLAST-like definition.'],
   ['-swarm_distance <num>', 'Swarm clustering distance. Default: 1.'],
@@ -4250,7 +4273,7 @@ my @clustering_options = (
   ['-count_chimeras <T|F>', 'Include chimeras in OTU/ASV counts (a bare -count_chimeras means T). Default: F.'],
   ['-deactivateChimeraCheck <0|1|2|3>', '(0) run all chimera checks; (1) deactivate all chimera checks; (2) deactivate de novo chimera checks; (3) deactivate reference-based chimera checks. Default: 0.'],
   ['-coarseDerep <ANI>', 'Use internal SDM coarse grouping at ANI 0.95 through 1.0 (inclusive; disabled by default). Preserve ordinary exact dereplicates, representative HQ reads and seed extension. Requires SDM with exact output support.'],
-  ['-derepMin <rule>', 'Minimum abundance rule for dereplicated clusters before clustering/noise removal (ignored by Savont). X:Y = at least X reads in total, found in at least Y samples; a bare X = X reads in total; rules can be compound (any one passes), e.g. 8:1,4:2,3:3. Default: auto (SDM >= 3.68 sets the rule from the run\'s read depth and diversity and logs it; an older SDM gets 8:1,4:2,3:3); 0 for PacBio and ONT (every read kept).'],
+  ['-derepMin <rule>', 'Minimum abundance rule for dereplicated clusters before clustering/noise removal (ignored by Savont and nanoID). X:Y = at least X reads in total, found in at least Y samples; a bare X = X reads in total; rules can be compound (any one passes), e.g. 8:1,4:2,3:3. Default: auto (SDM >= 3.68 sets the rule from the run\'s read depth and diversity and logs it; an older SDM gets 8:1,4:2,3:3); 0 for PacBio and ONT (every read kept).'],
   ['-readOverlap <num>', 'Maximum expected overlap between paired reads (legacy FLASH setting; currently not used). Default: 250.'],
   ['-endRem <string>', 'Sequence, usually reverse primer/adaptor, after which OTU sequence output is trimmed. This duplicates the ReversePrimer mapping-file option but gives manual control. Default: none.'],
   ['-xtalk <0|1>', '(1) check for index cross-talk. This requires USEARCH v11. Default: 0.']
@@ -4696,21 +4719,22 @@ sub buildTree($ $) {
 # ASV with a read (or reordered bases): stop rather than report that sequence.
 sub preserve_savont_consensus {
     my ($consensus_file, $seed_file, $matrix_file, $sample_map) = @_;
+    my $tool = $ClusterPipe == 10 ? "nanoID" : "Savont";
     my (@consensus_ids, @seed_ids);
     my $consensus = readFasta($consensus_file, \@consensus_ids);
     my $seeds = readFasta($seed_file, \@seed_ids);
     my ($counts, $matrix_ids) = readOTUmat($matrix_file);
-    die "SDM seed/matrix count does not match Savont ASVs; cannot preserve consensus identifiers.\n"
+    die "SDM seed/matrix count does not match $tool ASVs; cannot preserve consensus identifiers.\n"
         unless @consensus_ids && @consensus_ids == @seed_ids && @seed_ids == @$matrix_ids;
     for my $id (@$matrix_ids) {
-        die "SDM matrix ID '$id' is missing from its seeds; cannot preserve Savont consensus.\n"
+        die "SDM matrix ID '$id' is missing from its seeds; cannot preserve $tool consensus.\n"
             unless exists $seeds->{$id};
     }
     my %unpaired; # sequence -> number of ASVs with it (identical ASVs are interchangeable)
     $unpaired{ uc $consensus->{$_} }++ for @consensus_ids;
     for my $id (@seed_ids) {
         my $sequence = uc $seeds->{$id};
-        die "SDM seed '$id' is not one of the Savont ASV sequences; cannot pair abundance rows with ASVs.\n"
+        die "SDM seed '$id' is not one of the $tool ASV sequences; cannot pair abundance rows with ASVs.\n"
             unless ( $unpaired{$sequence} // 0 ) > 0;
         $unpaired{$sequence}--;
     }
@@ -4719,7 +4743,7 @@ sub preserve_savont_consensus {
         my ($group_col) = grep { $headers[$_] eq 'CombineSamples' } 0 .. $#headers;
         my %group_counts;
         for my $sample (sort keys %$counts) {
-            die "Unknown sample '$sample' in Savont abundance matrix.\n" unless exists $sample_map->{$sample};
+            die "Unknown sample '$sample' in $tool abundance matrix.\n" unless exists $sample_map->{$sample};
             my $group = defined($group_col) ? $sample_map->{$sample}->[$group_col] : '';
             $group = $sample unless defined($group) && $group ne '';
             for my $asv (@$matrix_ids) {
@@ -4735,7 +4759,7 @@ sub preserve_savont_consensus {
             atomic_write_text($matrix_file, $matrix_text);
         }
     }
-    printL "Paired all " . scalar(@seed_ids) . " Savont ASVs with SDM abundance-matrix identifiers by sequence.\n", 0;
+    printL "Paired all " . scalar(@seed_ids) . " $tool ASVs with SDM abundance-matrix identifiers by sequence.\n", 0;
 }
 
 sub numberOTUs($ $ $) {    #rewrites OTUs with new header (numbered header)
@@ -6660,11 +6684,11 @@ sub validate_cli_safety {
     die "-coarseDerep must be a numeric ANI between 0.95 and 1.0 (inclusive).\n"
         if defined($coarseDerep) && ($coarseDerep !~ /\A(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\z/
             || $coarseDerep < 0.95 || $coarseDerep > 1);
-    die "Unknown -CL '$ClusterPipe_pre'. Choose UPARSE, VSEARCH, CD-HIT, SWARM, UNOISE, DADA2, or SAVONT.\n"
-        unless $ClusterPipe_pre =~ /^(?:\?|[0-4]|[6-9]|CD-?HIT|VSEARCH|UPARSE|UNOISE3?|DADA2|SWARM|DNACLUST|SAVONT)$/i;
-    my $savont_selected = lc($platform) eq 'ont' && $ClusterPipe_pre =~ /^(?:\?|savont|9)$/i;
-    die "-highmem 0 is not supported for this clusterer; LotuS requires SDM dereplication outside Savont.\n"
-        if $sdmDerepDo == 0 && !$savont_selected;
+    die "Unknown -CL '$ClusterPipe_pre'. Choose UPARSE, VSEARCH, CD-HIT, SWARM, UNOISE, DADA2, SAVONT, or NANOID.\n"
+        unless $ClusterPipe_pre =~ /^(?:\?|[0-4]|[6-9]|10|CD-?HIT|VSEARCH|UPARSE|UNOISE3?|DADA2|SWARM|DNACLUST|SAVONT|NANOID)$/i;
+    my $ont_asv_selected = lc($platform) eq 'ont' && $ClusterPipe_pre =~ /^(?:\?|savont|9|nanoid|10)$/i;
+    die "-highmem 0 is not supported for this clusterer; LotuS requires SDM dereplication outside Savont and nanoID.\n"
+        if $sdmDerepDo == 0 && !$ont_asv_selected;
     die "-macMode must be auto, 0 or 1.\n" unless $macMode =~ /^(?:auto|0|1)$/i;
     die "-exe must be 0 or 1.\n" unless $exec =~ /^[01]$/;
     die "-useMini4map must be 0 or 1.\n" unless $useMini4map =~ /^[01]$/;
@@ -6676,6 +6700,10 @@ sub validate_cli_safety {
     die "-ontDemux must be 0 or barbell.\n" unless $ontDemux eq '0' || $ontDemux eq 'barbell';
     die "-ontDemux barbell requires -p ONT.\n" if $ontDemux ne '0' && lc($platform) ne 'ont';
     die "-CL savont requires -p ONT.\n" if $ClusterPipe_pre =~ /^(?:savont|9)$/i && lc($platform) ne 'ont';
+    die "-CL nanoid requires -p ONT.\n" if $ClusterPipe_pre =~ /^(?:nanoid|10)$/i && lc($platform) ne 'ont';
+    # nanoID compares reads on the plus strand only; SDM orients reads by their primers.
+    die "-CL nanoid requires -ontPrimerState present: SDM turns reads to the forward strand by their primers, and nanoID compares reads on the plus strand only.\n"
+        if $ClusterPipe_pre =~ /^(?:nanoid|10)$/i && $ontPrimerState eq 'removed';
     die "-ontKit is required with -ontDemux barbell.\n" if $ontDemux eq 'barbell' && $ontKit eq '';
     die "Invalid -ontKit; expected a kit name such as SQK-RBK114-96.\n"
         if $ontKit ne '' && $ontKit !~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -6729,7 +6757,7 @@ sub validate_runtime_path_safety {
         ["Rscript",$Rscript], ["sdm",$sdmBin], ["LCA",$LCABin], ["vsearch",$VSBin],
         ["usearch",$usBin], ["DADA2 script",$dada2Scr], ["LULU script",$LULUscript],
         ["ASV clustering script",$ASVclscript], ["phyloseq script",$phyloLnk], ["swarm",$swarmBin],
-        ["savont",$savontBin], ["barbell",$barbellBin], ["CD-HIT",$cdhitBin], ["minimap2",$mini2Bin], ["RDP",$rdpjar], ["multi-RDP",$mjar],
+        ["savont",$savontBin], ["nanoid",$nanoidBin], ["barbell",$barbellBin], ["CD-HIT",$cdhitBin], ["minimap2",$mini2Bin], ["RDP",$rdpjar], ["multi-RDP",$mjar],
         ["BLAST",$blastBin], ["makeblastdb",$mkBldbBin], ["lambda3",$lambda3Bin],
         ["mafft",$mafftBin], ["clustalo",$clustaloBin], ["FastTree",$fasttreeBin], ["IQ-TREE",$iqTreeBin],
         ["FLASH",$flashBin], ["ITSx",$itsxBin], ["hmmsearch",$hmmsrchBin], ["VXtractor",$vxtrBin]
@@ -7291,7 +7319,7 @@ sub dependency_report {
         ["vsearch", $VSBin], ["usearch", $usBin], ["blastn", $blastBin],
         ["lambda3", $lambda3Bin], ["mafft", $mafftBin], ["clustalo", $clustaloBin],
         ["FastTree", $fasttreeBin], ["IQ-TREE", $iqTreeBin], ["swarm", $swarmBin],
-        ["savont", $savontBin], ["barbell", $barbellBin], ["cd-hit", $cdhitBin], ["minimap2", $mini2Bin],
+        ["savont", $savontBin], ["nanoid", $nanoidBin], ["barbell", $barbellBin], ["cd-hit", $cdhitBin], ["minimap2", $mini2Bin],
         ["ITSx", $itsxBin], ["hmmsearch", $hmmsrchBin], ["VXtractor", $vxtrBin],
         ["java", command_exists("java") // ""], ["RDP", $rdp_dependency]
     );
@@ -7342,6 +7370,7 @@ sub write_repro_manifest {
         push @lines, "SDM options SHA-256: $metadata->{sdm_options_sha256}";
     }
     push @lines, "Savont input: SDM primary filtered FASTQ (individual reads)" if $ClusterPipe == 9;
+    push @lines, "nanoID input: SDM per-sample filtered FASTQ (individual reads), nanoID run with --skip_cutadapt" if $ClusterPipe == 10;
     push @lines, "Savont single-strand mode: $savontSingleStrand" if $ClusterPipe == 9;
     push @lines, "Savont maximum ambiguous bases: $savontMaxAmbiguousPercent% of trimmed length" if defined $savontMaxAmbiguousPercent;
     if ($platform eq 'ont') {
@@ -7366,7 +7395,7 @@ sub write_repro_manifest {
     push @lines, "  PhiX: $CONT_REFDB_PHIX [" . file_signature($CONT_REFDB_PHIX) . "]";
     push @lines, "";
     push @lines, "Binaries:";
-    for my $d (["Rscript",$Rscript],["sdm",$sdmBin],["LCA",$LCABin],["vsearch",$VSBin],["usearch",$usBin],["blastn",$blastBin],["lambda3",$lambda3Bin],["mafft",$mafftBin],["clustalo",$clustaloBin],["FastTree",$fasttreeBin],["IQ-TREE",$iqTreeBin],["swarm",$swarmBin],["cd-hit",$cdhitBin],["minimap2",$mini2Bin],["savont",$savontBin],["barbell",$barbellBin]) {
+    for my $d (["Rscript",$Rscript],["sdm",$sdmBin],["LCA",$LCABin],["vsearch",$VSBin],["usearch",$usBin],["blastn",$blastBin],["lambda3",$lambda3Bin],["mafft",$mafftBin],["clustalo",$clustaloBin],["FastTree",$fasttreeBin],["IQ-TREE",$iqTreeBin],["swarm",$swarmBin],["cd-hit",$cdhitBin],["minimap2",$mini2Bin],["savont",$savontBin],["nanoid",$nanoidBin],["barbell",$barbellBin]) {
         push @lines, "  $d->[0]: " . ($d->[1] // "") . " [" . file_signature($d->[1]) . "]";
     }
     atomic_write_text($out, join("\n", @lines) . "\n");
@@ -8013,7 +8042,7 @@ sub buildOTUs($) {
 		}
 	}
 	my ( $totSeqs, $SeqLength ) = parseSDMlog("$logDir/demulti.log");
-	#without SDM dereplication only Savont is supported (validate_cli_safety rejects the rest)
+	#without SDM dereplication only Savont and nanoID are supported (validate_cli_safety rejects the rest)
 	if ($sdmDerepDo) {
 		if ($ClusterPipe != 7 && (!-f $derepl || -z $derepl )) {
 			printL "The sdm dereplicated output file was either empty or not existing, aborting lotus.\n$derepl\n",1;
@@ -8143,6 +8172,34 @@ sub buildOTUs($) {
         push @savontArgs, '--single-strand' if $savontSingleStrand;
         $entrMessage = "savont ${OTU_prefix} clustering (ONT)\ncheck progress at $progOutPut";
         $cmd = join(' ', map { shell_quote($_) } @savontArgs) . ';';
+	}elsif ( $ClusterPipe == 10 ) { #nanoID (ONT long-read ASVs)
+        # "condens" denoises each sample's SDM-filtered FASTQ, "profile" pools the
+        # per-sample ASVs into one catalogue. SDM already removed the primers,
+        # oriented and filtered the reads, so nanoID's own Cutadapt step is skipped.
+        my $condensDir = "$lotus_tempDir/nanoid_condens";
+        my $profileDir = "$lotus_tempDir/nanoid_profile";
+        # nanoID calls vsearch from PATH: one installed beside nanoid first, then LotuS's.
+        my @pathDirs = (dirname($nanoidBin), ($VSBinOri ne "" ? dirname($VSBinOri) : ()));
+        my $nanoid = "env PATH=" . shell_quote(join(':', @pathDirs)) . ':"$PATH" ' . shell_quote($nanoidBin);
+        if ($exec == 0) {
+            die "nanoid executable unavailable: $nanoidBin\n" unless -f $nanoidBin && -x $nanoidBin;
+            my @samples = grep { -s $_ } sort glob("$sdmDemultiDir/*.fq");
+            die "No reads passed SDM filtering for nanoID (no non-empty FASTQ in $sdmDemultiDir).\n" unless @samples;
+            safe_remove_tree($_, 'nanoID output') for $condensDir, $profileDir;
+            printL(frame("nanoID condens: denoising " . scalar(@samples) . " samples one by one\ncheck progress at $progOutPut",1,2),0);
+            for my $fq (@samples) {
+                systemL("$nanoid condens -i " . shell_quote($fq) . " -o " . shell_quote($condensDir)
+                    . " -t $uthreads --skip_cutadapt;", "nanoID condens");
+            }
+            # Samples too small to form consensus sequences yield no ASVs, and
+            # nanoID profile stops on them; backmapping still counts their reads.
+            my @empty = grep { !-s $_ } glob("$condensDir/*_nanoid_final.fasta");
+            unlink @empty;
+            printL("nanoID found no ASVs in " . scalar(@empty) . " sample(s): " . join(', ', map { basename($_, '_nanoid_final.fasta') } @empty) . "\n", 0) if @empty;
+            die "nanoID found no ASVs in any sample.\n" unless grep { -s $_ } glob("$condensDir/*_nanoid_final.fasta");
+        }
+        $entrMessage = "nanoID profile: pooling per-sample ${OTU_prefix}s (ONT)\ncheck progress at $progOutPut";
+        $cmd = "$nanoid profile -i " . shell_quote($condensDir) . " -o " . shell_quote($profileDir) . " -t $uthreads;";
 	}elsif ( $ClusterPipe == 5 ) {    #micca
 		die "-CL 5 not supported\n";
 		 #"$otuclustBin $derepl -s $id_OTU  --out-clust $otuclust_clust --out-rep $OTUfastaTmp -f fasta -c"; #-d: fast
@@ -8186,6 +8243,29 @@ sub buildOTUs($) {
             numberOTUs($savontRaw, $OTUfastaTmp, $OTU_prefix);
             $exitMsg = "Found $nASV ASVs (savont)";
         }
+        if ($ClusterPipe == 10) {
+            record_ont_citation('nanoid');
+            my $profileDir = "$lotus_tempDir/nanoid_profile";
+            my $nanoidRaw = "$profileDir/nanoid_asvs.fasta";
+            die "nanoID produced no ASVs ($nanoidRaw missing/empty).\n" unless -s $nanoidRaw;
+            my ($nASV, $problems) = fasta_validation_scan($nanoidRaw, 1_000_000_000);
+            die "Invalid nanoID ASVs:\n" . join("\n", @$problems) . "\n" if @$problems;
+            numberOTUs($nanoidRaw, $OTUfastaTmp, $OTU_prefix);
+            # Keep nanoID's own EM-based table (nanoID ASV names; match to OTU.fna by
+            # sequence) beside the LotuS logs.
+            my $keep = "$logDir/nanoID";
+            ensure_dir($keep);
+            copy("$profileDir/$_", "$keep/$_") for grep { -f "$profileDir/$_" }
+                qw(nanoid_asvs.fasta nanoid_asvs_cts.tsv nanoid_profile.log);
+            # Per-sample reads were only needed by nanoID: keep them compressed when saved.
+            if ($saveDemulti == 2) {
+                my @fq = glob("$sdmDemultiDir/*.fq");
+                systemL("$gzipC " . join(' ', map { shell_quote($_) } @fq) . ";", "Compressing demultiplexed FASTQ") if @fq;
+            } elsif ($sdmDemultiDir ne "" && -d $sdmDemultiDir) {
+                safe_remove_tree($sdmDemultiDir, "demultiplexed reads");
+            }
+            $exitMsg = "Found $nASV ASVs (nanoID)";
+        }
 		$exitMsg = "Found " . cntFastaEntrs($OTUfastaTmp) . " ${OTU_prefix}'s" if ($exitMsg eq "Finished" && -s $OTUfastaTmp);
 		printL(frame($exitMsg,1,3),0);
 		#die "$progOutPut\n$d2rep\n";
@@ -8204,9 +8284,9 @@ sub buildOTUs($) {
     $vsearchSpcfcOpt = "" if ( !$VSused );
     $vsearchSpcfcOpt .= " --dbmask none --qmask none";
 	my $backMapRep = "";
-    my $backMapDerep = $ClusterPipe == 9 ? 1 : 0;
-    my $mapping_reads = $ClusterPipe == 9 ? $filterOut : $derepl;
-    my $mapping_label = $ClusterPipe == 9 ? 'quality-filtered reads' : 'dereplicated reads';
+    my $backMapDerep = ont_asv_caller() ? 1 : 0;
+    my $mapping_reads = ont_asv_caller() ? $filterOut : $derepl;
+    my $mapping_label = ont_asv_caller() ? 'quality-filtered reads' : 'dereplicated reads';
 	if ($sdmDerepDo){
 		if (   ( $usearchVer < 8 && $ClusterPipe == 1 )
             || $ClusterPipe == 2 || $ClusterPipe == 6  #|| $ClusterPipe == 3 #2=swarm, 3=cdhit, 6=unoise
@@ -8244,8 +8324,8 @@ sub buildOTUs($) {
 
 	$cmd = "";
 	
-    if ($sdmDerepDo || $ClusterPipe == 9) {
-        # Savont maps all primary filtered reads; other clusterers use dereplicates.
+    if ($sdmDerepDo || ont_asv_caller()) {
+        # Savont and nanoID map all primary filtered reads; other clusterers use dereplicates.
 		
         if ( $backMapDerep ) #dada2
 		{    #usearch8 has .up output instead
@@ -8258,7 +8338,7 @@ sub buildOTUs($) {
 			#die "$finalClustMap \t $useMini4map\n";
 			$cmd .= "rm -f $finalClustMap;";
 			if ($useMini4map == 0){
-                if ($ClusterPipe == 9) {
+                if (ont_asv_caller()) {
                     # Older supported VSEARCH/USEARCH versions require FASTA.
                     # Keep every read and its sample-prefixed ID; do not dereplicate.
                     $mapping_reads = "$lotus_tempDir/savont_mapping.fna";
@@ -8280,7 +8360,7 @@ sub buildOTUs($) {
 			
         }
 	} else {         #mapping all quality-filtered reads was removed; validate_cli_safety rejects this setup
-		die "Backmapping all reads is no longer supported (SDM dereplication or Savont is required)\n";
+		die "Backmapping all reads is no longer supported (SDM dereplication, Savont or nanoID is required)\n";
 	}
 
 	$cmd="";

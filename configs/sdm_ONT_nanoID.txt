@@ -1,0 +1,58 @@
+# SDM preprocessing for LotuS3 -p ONT -CL nanoid (also after optional Barbell).
+# Demultiplex, remove barcodes/primers, orient and quality-filter individual reads.
+# LotuS runs nanoID with --skip_cutadapt, which copies its input unchanged: nanoID
+# then applies no primer, orientation, quality, length or N filter of its own, so
+# this preset takes over those filters. Reads are NOT dereplicated: nanoID needs
+# every read copy and its qualities. SDM writes one FASTQ per sample for
+# "nanoid condens"; the same reads are backmapped to the nanoID ASVs for counts.
+# The values follow nanoID 0.1's own Cutadapt defaults; use -s to tune them.
+
+# Length after barcode/primer removal (nanoID --cutadapt_minimum/maximum_length).
+# Full-length 16S defaults: lower minSeqLength for shorter amplicons (ITS, V-regions).
+minSeqLength	1200
+maxSeqLength	1800
+*minSeqLength	1200
+
+# nanoID --cutadapt_mean_quality 16. nanoID converts it to a maximum mean
+# per-base error rate (2.5%), which is stricter than SDM's average Phred score;
+# the window filter below removes reads with long low-quality stretches.
+minAvgQuality	16
+*minAvgQuality	16
+QualWindowWidth	150
+QualWindowThreshhold	14
+
+# Preserve the amplicon boundaries: reject poor reads rather than shortening them.
+TruncateSequenceLength	-1
+TrimWindowWidth	100
+TrimWindowThreshhold	-1
+maxAccumulatedError	-1
+*maxAccumulatedError	-1
+TrimStartNTs	0
+
+# nanoID --max-n 0: no ambiguous bases.
+maxAmbiguousNT	0
+*maxAmbiguousNT	0
+maxHomonucleotide	100
+trimHomonucleotide	0
+
+# ONT barcode matching is configured by LotuS's -ont* options and the sample map.
+# After Barbell the map has no barcode sequences, so these settings are inactive.
+maxBarcodeErrs	1
+maxPrimerErrs	2
+keepBarcodeSeq	0
+keepPrimerSeq	0
+fastqVersion	1
+TechnicalAdapter
+PEheaderPairFmt	1
+
+# Both primers are required and removed (nanoID's linked, required primer pair),
+# and reverse-complement reads are turned to the forward strand: nanoID compares
+# reads on the plus strand only (vsearch --strand plus).
+RejectSeqWithoutRevPrim	T
+*RejectSeqWithoutRevPrim	T
+RejectSeqWithoutFwdPrim	T
+*RejectSeqWithoutFwdPrim	T
+CheckForMixedPairs	T
+CheckForReversedSeqs	T
+AmpliconShortPE	T
+ExtensivePrimerChecks	T

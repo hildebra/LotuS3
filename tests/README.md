@@ -52,12 +52,12 @@ cd ~/lotus3-tests && chmod +x bin/sdm bin/LCA && prove tests/
 
 | File | Cases | Coverage |
 | --- | ---: | --- |
-| `ont_integration.t` | 55 | ONT preprocessing with SDM, Savont and Barbell wiring, barcode matching, ASV-to-abundance pairing, backmapping identity and mapped-read report, option validation, and the `bin/savont2uc.pl` converter |
+| `ont_integration.t` | 61 | ONT preprocessing with SDM, Savont, nanoID and Barbell wiring, barcode matching, ASV-to-abundance pairing, backmapping identity and mapped-read report, option validation, and the `bin/savont2uc.pl` converter |
 | `perl_audit.t` | 31 | Output locking and cleanup guards, input validation, version checks, contamination filters, backmapping read counts, taxonomy parsing, USEARCH version/chimera handling, and complete pipeline runs |
 | `audit_fixes.t` | 11 | Command splitting and failure reporting, failing IQ-TREE runs, empty `SequencingRun` values and the copied map header, whitespace and dashes in sample names, SINTAX rank letters, FASTA/taxonomy ID agreement, `-xtalk`, option validation, path-depth guards and `-create_map` pairing |
 | `sintax_taxonomy.t` | 5 | SINTAX taxonomy (`-taxAligner sintax`, `-refDB SINTAX`): OTU-first `hiera_BLAST.txt`, higher-level tables, BIOM and phyloseq input, taxonomy-only and ITS runs, early failures |
 | `coarse_derep.t` | 28 | Coarse dereplication storage parity, retained-variant seeds, the seed-extension failure abort, and the dereplication count auditor |
-| `installer_ont.t` | 25 | ONT tool installation and registration, and Bioconda package extraction |
+| `installer_ont.t` | 31 | ONT tool installation and registration (including nanoID's conda and venv routes), and Bioconda package extraction |
 | `installer_options.t` | 13 | Interactive installer prompts and install modes, the stderr-only Rscript version and the preflight before any download |
 | `installer_downloads.t` | 5 | Pinned SHA-256 checksums for every download URL, refusal of unpinned and mismatching downloads, reuse of bundled archives, `--help` and the retired `-forceUpdate` |
 | `perl_dependencies.t` | 1 | Every module loaded by `lotus3`, the helpers, `bin/` scripts and the tests is core Perl 5.14 |
@@ -68,7 +68,7 @@ Shared code lives in `lib/`:
 - `InstallerTest.pm`: the installer fixture.
 - `DerepAudit.pm`: the dereplication count audit.
 
-Each case builds a fresh temporary installation. Pipeline cases run the real bundled SDM (and LCA where needed) on small synthetic reads. Savont, Barbell, minimap2, VSEARCH, USEARCH, Lambda, MAFFT, FastTree, Rscript (phyloseq helper) and the installer's download/build tools are replaced by small Perl stand-ins that record how they were called. Most pipeline cases use a copy of `lotus3` that stops once SDM has written the abundance matrix. Nothing is written into the checkout.
+Each case builds a fresh temporary installation. Pipeline cases run the real bundled SDM (and LCA where needed) on small synthetic reads. Savont, nanoID, Barbell, minimap2, VSEARCH, USEARCH, Lambda, MAFFT, FastTree, Rscript (phyloseq helper) and the installer's download/build tools are replaced by small Perl stand-ins that record how they were called. Most pipeline cases use a copy of `lotus3` that stops once SDM has written the abundance matrix. Nothing is written into the checkout.
 
 The stand-ins check how LotuS3 calls and connects these tools. They do not establish biological accuracy, which needs real data and the real programs.
 

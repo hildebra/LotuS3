@@ -1,7 +1,7 @@
 package LotusTest;
 # Shared fixture for the LotuS3 regression tests: a temporary installation with
 # the real bundled SDM, a lotus3 copy that exits once SDM has built the abundance
-# matrix, and controlled Barbell/Savont/mapper stand-ins. The stand-ins make no
+# matrix, and controlled Barbell/Savont/nanoID/mapper stand-ins. The stand-ins make no
 # scientific claims; they only exercise LotuS3's wiring.
 use strict;
 use warnings;
@@ -40,7 +40,7 @@ sub spew { my ($f, $t) = @_; open my $fh, '>', $f or die "$f: $!\n"; print {$fh}
 sub fasta { my @p = split />/, $_[0], -1; shift @p;
     return map { my @l = split /\n/; my ($id) = split ' ', $l[0]; [$id, join('', @l[1 .. $#l])] } @p }
 if (has('--version') || has('-v')) {
-    my %v = (minimap2 => '2.28', vsearch => 'vsearch v2.29.0', LCA => '0.28');
+    my %v = (minimap2 => '2.28', vsearch => 'vsearch v2.29.0', LCA => '0.28', nanoid => 'nanoID 0.1');
     print(($v{$name} // '1.0'), "\n"); exit 0;
 }
 open my $log, '>>', $ENV{ONT_TEST_CALLS} or die "$ENV{ONT_TEST_CALLS}: $!\n";
@@ -59,6 +59,31 @@ elsif ($name eq 'savont') {
         $seqs = [$ENV{ONT_TEST_CONSENSUS}] unless $seqs && @$seqs;
         spew("$out/final_asvs.fasta", join '', map { ">final_consensus_$_ debug_id:$_ chimera_score:0\n$seqs->[$_]\n" } 0 .. $#$seqs);
     }
+}
+elsif ($name eq 'nanoid' && $a[0] eq 'condens') {
+    # Like nanoID 0.1: outputs are named after the input file's stem, in a shared directory.
+    exit 17 if $ENV{ONT_TEST_FAIL};
+    my ($in, $out) = (arg('-i'), arg('-o'));
+    (my $base = basename($in)) =~ s/\.[^.]+$//;
+    -d $out or mkdir $out or die "$out: $!\n";
+    copy($in, "$out/${base}_input_snapshot.fq") or die "$in: $!\n";
+    my $seqs = ($ENV{ONT_TEST_NANOID_EMPTY} // '') eq $base ? [] : [$ENV{ONT_TEST_CONSENSUS}];
+    spew("$out/${base}_nanoid_final.fasta", join '', map { ">$base.$_;size=5\n$seqs->[$_]\n" } 0 .. $#$seqs);
+}
+elsif ($name eq 'nanoid' && $a[0] eq 'profile') {
+    # Real nanoID profile stops when a sample has no consensus files (no ASVs).
+    my ($in, $out) = (arg('-i'), arg('-o'));
+    die "Output directory already exists: $out\n" if -e $out;
+    mkdir $out or die "$out: $!\n";
+    my %seen;
+    for my $f (sort glob("$in/*_nanoid_final.fasta")) {
+        die "No conseq split FASTA files found for sample prefix: $f\n" unless -s $f;
+        $seen{$_->[1]}++ for fasta(slurp($f));
+    }
+    my @asvs = sort keys %seen;
+    spew("$out/nanoid_asvs.fasta", join '', map { ">ASV" . ($_ + 1) . ";size=5\n$asvs[$_]\n" } 0 .. $#asvs);
+    spew("$out/nanoid_asvs_cts.tsv", "ASV\tsample\n" . join '', map { "ASV" . ($_ + 1) . "\t5\n" } 0 .. $#asvs);
+    spew("$out/nanoid_profile.log", "profile stand-in\n");
 }
 elsif ($name eq 'vsearch' && has('--cluster_size')) {
     my $query = arg('--cluster_size');
@@ -214,7 +239,7 @@ PERL
     $t->{script} = write_text("$install/lotus3", $src);
     my $tools = $t->{tools} = "$root/tools";
     mkdir $tools or die "$tools: $!\n";
-    my @names = qw(barbell savont minimap2 vsearch LCA);
+    my @names = qw(barbell savont nanoid minimap2 vsearch LCA);
     for my $name (@names) { chmod 0755, write_text("$tools/$name", $TOOL) or die "chmod $name: $!\n" }
     $t->{cfg} = write_text("$root/lotus.cfg", "sdm $SDM\n" . join('', map { "$_ $tools/$_\n" } @names) . "CheckForUpdates 0\n");
     $t->{seq} = $SEQ;
